@@ -23,7 +23,10 @@ extension AIEnhancementSettingsView {
             isVerified: self.isPrivateAIModelVerified(self.privateAIController.selectedPrivateAIModel),
             makePrimary: { self.makePrimaryDefaultProvider(PrivateAIProviderFeature.shared.providerID, isPrivateAI: true) }
         ) {
-            self.privateAIManagementSettings(isBusy: self.privateAIController.isBusy)
+            // The backend, memory and speed options belong to Fluid Intelligence's own runtime.
+            if PrivateAIProviderFeature.shared.isFluidIntelligence {
+                self.privateAIManagementSettings(isBusy: self.privateAIController.isBusy)
+            }
         }
     }
 
@@ -1591,7 +1594,7 @@ extension AIEnhancementSettingsView {
         let name = item.name.lowercased()
 
         if id.contains(PrivateAIProviderFeature.shared.providerID) || name.contains("fluid") {
-            return "Provider_Fluid1"
+            return PrivateAIProviderFeature.shared.isFluidIntelligence ? "Provider_Fluid1" : nil
         }
         if id.contains("openai") || name.contains("openai") {
             return "Provider_OpenAI"

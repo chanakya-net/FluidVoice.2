@@ -43,23 +43,19 @@ struct DictationStopSnapshot {
     mutating func completeWindowAndContext(
         window: AXUIElement?,
         windowTitle: String?,
-        precedingText: String?
+        precedingText: String?,
+        targetTitle: String? = nil
     ) {
         if let window, let existing = self.target, existing.window == nil, existing.element != nil {
-            self.target = TypingService.RecordingTargetContext(
-                id: existing.id,
-                pid: existing.pid,
-                bundleIdentifier: existing.bundleIdentifier,
-                window: window,
-                element: existing.element
-            )
+            self.target?.window = window
+            self.target?.windowTitle = targetTitle
         }
         self.completeContext(windowTitle: windowTitle, precedingText: precedingText)
     }
 
     var focusTarget: TypingService.CapturedFocusTarget? {
         guard let target, let element = target.element else { return nil }
-        return .init(pid: target.pid, window: target.window, element: element)
+        return .init(pid: target.pid, window: target.window, element: element, paneLookup: target.paneLookup)
     }
 
     /// When the destination was chosen: at recording start if the starting field is reused,

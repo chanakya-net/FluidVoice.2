@@ -6,13 +6,32 @@ import FoundationModels
 
 // MARK: - Availability
 
-enum AppleIntelligenceAvailability {
+nonisolated enum AppleIntelligenceAvailability {
     static let providerID = "apple-intelligence"
     static let modelID = "System Language Model"
 
     static var isAvailable: Bool {
         self.unavailableReason == nil
     }
+
+    /// Whether this Mac supports Apple Intelligence, even while it is turned off or still downloading.
+    static let isEligible: Bool = {
+        #if canImport(FoundationModels)
+        if #available(macOS 27.0, *) {
+            return SystemLanguageModel.default.availability != .unavailable(.deviceNotEligible)
+        }
+        #endif
+        return false
+    }()
+
+    static let supportedLanguageIDs: [String] = {
+        #if canImport(FoundationModels)
+        if #available(macOS 27.0, *) {
+            return Set(SystemLanguageModel.default.supportedLanguages.compactMap { $0.languageCode?.identifier }).sorted()
+        }
+        #endif
+        return []
+    }()
 
     static var unavailableReason: String? {
         #if canImport(FoundationModels)
@@ -30,7 +49,7 @@ enum AppleIntelligenceAvailability {
     }
 }
 
-enum AppleIntelligenceCommandError: LocalizedError {
+nonisolated enum AppleIntelligenceCommandError: LocalizedError {
     case unavailable
     case contextTooLong
 

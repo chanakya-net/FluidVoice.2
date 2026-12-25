@@ -190,6 +190,8 @@ struct PrivateAIUnavailableError: LocalizedError {
 
 protocol PrivateAIProviderFeatureProviding: Sendable {
     var isAvailable: Bool { get }
+    /// False for a provider that isn't Fluid Intelligence, so its demos, release notes and settings stay hidden.
+    var isFluidIntelligence: Bool { get }
     var providerID: String { get }
     var providerName: String { get }
     var promptSelectionID: String { get }
@@ -213,6 +215,10 @@ protocol PrivateAIProviderFeatureProviding: Sendable {
 
 /// Optional catalog advice keeps older providers compatible.
 extension PrivateAIProviderFeatureProviding {
+    var isFluidIntelligence: Bool {
+        true
+    }
+
     func recommendedModelID(for _: PrivateAIModelTask, on _: PrivateAIMacHardware) -> String? {
         nil
     }
@@ -435,6 +441,9 @@ private enum PrivateAIProviderBootstrap {
     static let installOnce: Void = {
         #if PRIVATE_AI_PROVIDER
         PrivateAIProviderBridge.install()
+        #else
+        PrivateAIProviderRegistry.feature = OnDeviceCleanupFeature()
+        PrivateAIProviderRegistry.integration = OnDeviceCleanupProvider()
         #endif
     }()
 
@@ -452,6 +461,15 @@ enum PrivateAIProviderFeature {
     nonisolated static var displayName: String {
         let name = self.shared.providerName.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? "Private AI Provider" : name
+    }
+
+    nonisolated static var offersFluidIntelligence: Bool {
+        self.shared.isAvailable && self.shared.isFluidIntelligence
+    }
+
+    /// The name on on-device cleanup's own settings, whichever provider runs it.
+    nonisolated static var onDeviceCleanupName: String {
+        self.shared.isFluidIntelligence ? "Fluid Intelligence" : self.displayName
     }
 
     nonisolated static func verificationFingerprint(for modelID: String) -> String {

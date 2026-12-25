@@ -8,6 +8,14 @@ struct FluidModelLogo: View {
         case speech(SettingsStore.SpeechModel)
         /// Fluid Intelligence cleanup models.
         case cleanup
+        case appleIntelligence
+        /// Open cleanup models, all based on Qwen.
+        case qwenCleanup
+
+        static func cleanup(for model: PrivateAIRegisteredModel) -> Self {
+            guard !PrivateAIProviderFeature.shared.isFluidIntelligence else { return .cleanup }
+            return model.isBuiltIntoMacOS ? .appleIntelligence : .qwenCleanup
+        }
     }
 
     @Environment(\.theme) private var theme
@@ -37,6 +45,15 @@ struct FluidModelLogo: View {
                 .resizable()
                 .aspectRatio(contentMode: .fill)
                 .frame(width: self.size * 0.9, height: self.size * 0.9)
+        case .appleIntelligence:
+            Image(systemName: "apple.intelligence")
+                .font(.fluidSystem(size: 15 * self.scale, weight: .medium))
+                .foregroundStyle(.white)
+        case .qwenCleanup:
+            Image("Provider_Qwen")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 18 * self.scale, height: 18 * self.scale)
         case let .speech(model):
             if model.brandName == "FluidVoice" {
                 FluidVoiceBrandIcon(size: self.size)
@@ -61,8 +78,10 @@ struct FluidModelLogo: View {
 
     private var background: Color {
         switch self.mark {
-        case .cleanup:
+        case .cleanup, .appleIntelligence:
             return Color(red: 0.1, green: 0.1, blue: 0.12)
+        case .qwenCleanup:
+            return Color(red: 0.97, green: 0.97, blue: 0.97)
         case let .speech(model):
             let brand = model.brandName.lowercased()
             // Keep these provider marks on a light background in both appearances.

@@ -276,7 +276,7 @@ final class ModelPickerTests: XCTestCase {
     }
 
     func testOnlySplash12CarriesTheNewLabelInTheCleanupCatalog() throws {
-        guard PrivateAIProviderFeature.shared.isAvailable else { throw XCTSkip("Needs Fluid Intelligence") }
+        guard PrivateAIProviderFeature.offersFluidIntelligence else { throw XCTSkip("Needs Fluid Intelligence") }
         let preview = try XCTUnwrap(PrivateAIModelRegistry.model(id: "fluid-1.2-splash"))
         XCTAssertEqual(preview.cleanupPickerBadges, ["New", "Experimental"])
         for (id, name) in [("fluid-1.1-ripple", "Ripple"), ("fluid-1.1-splash", "Splash")] {

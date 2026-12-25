@@ -386,6 +386,7 @@ final class SettingsNavigationStateTests: XCTestCase {
             (.holdSpaceToMute, "hold space to mute"),
             (.copyToClipboard, "copy to clipboard"),
             (.textInsertionMode, "text insertion mode"),
+            (.returnToStartingField, "return to starting field"),
             (.spokenSend, "spoken send"),
             (.transcriptionHistory, "save transcription history"),
             (.audioHistory, "save audio with history"),

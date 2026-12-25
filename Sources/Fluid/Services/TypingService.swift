@@ -13,6 +13,18 @@ final class TypingService {
         let pid: pid_t
         let window: AXUIElement?
         let element: AXUIElement
+        /// Set when the field is one pane of a supported terminal.
+        var paneLookup: TerminalPaneLookup?
+
+        /// Panes may share one Accessibility element, so matching it does not prove the pane.
+        /// True without a pane to check; false when there is one and it cannot be confirmed.
+        func isPaneFocused(run: TerminalPaneLocator.Runner = TerminalPaneLocator.runProcess) async -> Bool {
+            switch await self.paneLookup?.status() ?? .notApplicable {
+            case let .pane(pane): return await TerminalPaneLocator.isFocused(pane, run: run)
+            case .notApplicable: return true
+            case .unknown: return false
+            }
+        }
 
         var isSecureTextField: Bool {
             let subrole = TypingService.stringAXAttribute(
@@ -146,24 +158,33 @@ final class TypingService {
         Self.emitDebugLog(message())
     }
 
-    struct RecordingTargetContext: @unchecked Sendable {
+    nonisolated struct RecordingTargetContext: @unchecked Sendable {
         let id: UUID
         let pid: pid_t
         let bundleIdentifier: String?
-        let window: AXUIElement?
+        var window: AXUIElement?
         let element: AXUIElement?
+        /// Tells pages in one window apart when the field itself is gone.
+        var windowTitle: String?
+        /// Set when the destination is in a terminal whose panes can be told apart. Sending always confirms the pane.
+        var paneLookup: TerminalPaneLookup?
+        /// False when the destination was chosen at stop: the cursor is already there, so pasting does not wait for the pane.
+        var returnsToPane = true
     }
 
     struct StopWindowAndContext: @unchecked Sendable {
         let window: AXUIElement?
         let windowTitle: String?
         let precedingText: String?
+        /// The resolved window's own title, which `windowTitle` can miss without Screen Recording permission.
+        var targetTitle: String?
     }
 
     enum FocusPreparationResult: String {
         case alreadyFocused = "already_focused"
         case restoredExactTarget = "restored_exact_target"
         case activatedForRecovery = "activated_for_recovery"
+        case restoredPane = "restored_pane"
         case failed
 
         var isReady: Bool {
@@ -269,7 +290,9 @@ final class TypingService {
         AXUIElementGetPid(element, &pid)
         guard pid > 0 else { return self.fallbackRecordingTargetContext() }
         let appElement = AXUIElementCreateApplication(pid)
-        let window = Self.copyAXElementAttribute(from: appElement, attribute: kAXFocusedWindowAttribute as CFString)
+        // A panel can hold the field while the app still reports the window behind it.
+        let window = Self.copyAXElementAttribute(from: element, attribute: kAXWindowAttribute as CFString)
+            ?? Self.copyAXElementAttribute(from: appElement, attribute: kAXFocusedWindowAttribute as CFString)
             ?? Self.copyAXElementAttribute(from: appElement, attribute: kAXMainWindowAttribute as CFString)
         Self.logFocusState("[TypingService] Captured focus snapshot")
         return RecordingTargetContext(
@@ -277,7 +300,8 @@ final class TypingService {
             pid: pid,
             bundleIdentifier: NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
             window: window,
-            element: element
+            element: element,
+            windowTitle: window.flatMap { Self.title(of: $0) }
         )
     }
 
@@ -358,13 +382,33 @@ final class TypingService {
 
     private static func fallbackRecordingTargetContext() -> RecordingTargetContext? {
         guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        // Some apps expose no focused field. Their window is still enough to return to.
+        let window = AXIsProcessTrusted() ? self.focusedWindow(pid: app.processIdentifier) : nil
         return RecordingTargetContext(
             id: UUID(),
             pid: app.processIdentifier,
             bundleIdentifier: app.bundleIdentifier,
-            window: nil,
+            window: window,
             element: nil
         )
+    }
+
+    /// Starts finding the terminal pane that has focus now; nil for apps without panes to tell apart.
+    static func startPaneLookup(for context: RecordingTargetContext) -> TerminalPaneLookup? {
+        guard TerminalPaneLocator.supports(bundleID: context.bundleIdentifier) else { return nil }
+        let bundleURL = NSRunningApplication(processIdentifier: context.pid)?.bundleURL
+        return TerminalPaneLookup {
+            let focusedWindow = self.focusedWindow(pid: context.pid)
+            guard let window = context.window ?? focusedWindow else { return .unknown }
+            AXUIElementSetMessagingTimeout(window, 0.05)
+            guard let subrole = self.stringAXAttribute(from: window, attribute: kAXSubroleAttribute as CFString) else { return .unknown }
+            // For a drop-down terminal or settings window, the terminal would name a pane in the window behind it.
+            guard subrole == (kAXStandardWindowSubrole as String) else { return .notApplicable }
+            guard let focusedWindow, CFEqual(focusedWindow, window),
+                  let pane = await TerminalPaneLocator.focusedPane(bundleID: context.bundleIdentifier, pid: context.pid, bundleURL: bundleURL)
+            else { return .unknown }
+            return .pane(pane)
+        }
     }
 
     /// Best-effort: returns the text immediately before the caret in the currently focused
@@ -424,7 +468,8 @@ final class TypingService {
             pid: pid,
             bundleIdentifier: bundleID,
             window: reusedWindow,
-            element: element
+            element: element,
+            windowTitle: reusedWindow == nil ? nil : originalTarget?.windowTitle
         )
     }
 
@@ -477,11 +522,13 @@ final class TypingService {
             resolvedWindow = nil
         }
 
+        let targetTitle = trusted ? resolvedWindow.flatMap { self.title(of: $0) } : nil
         guard capturePrecedingText, trusted else {
             return StopWindowAndContext(
                 window: resolvedWindow,
                 windowTitle: windowTitle,
-                precedingText: nil
+                precedingText: nil,
+                targetTitle: targetTitle
             )
         }
 
@@ -501,7 +548,8 @@ final class TypingService {
         return StopWindowAndContext(
             window: resolvedWindow,
             windowTitle: windowTitle,
-            precedingText: precedingText
+            precedingText: precedingText,
+            targetTitle: targetTitle
         )
     }
 
@@ -639,106 +687,302 @@ final class TypingService {
 
     static func prepareTargetForDelivery(_ context: RecordingTargetContext, isOutputValid: @escaping @MainActor () -> Bool = { true }) async -> FocusPreparationResult {
         guard isOutputValid() else { return .failed }
-        if self.isTargetAlreadyFocused(context) {
-            return .alreadyFocused
-        }
-
-        if await self.restoreExactTarget(context, isOutputValid: isOutputValid) {
-            return .restoredExactTarget
-        }
-
-        guard isOutputValid(), context.window != nil, context.element != nil,
-              self.activateAppForRecovery(pid: context.pid)
-        else {
-            return .failed
-        }
-
-        try? await Task.sleep(nanoseconds: 25_000_000)
-        return await self.restoreExactTarget(context, isOutputValid: isOutputValid) ? .activatedForRecovery : .failed
-    }
-
-    /// Single-query check for whether `context` is already focused, avoiding two back-to-back
-    /// `kAXFocusedUIElementAttribute` IPC round-trips on the paste critical path.
-    private static func isTargetAlreadyFocused(_ context: RecordingTargetContext) -> Bool {
-        guard AXIsProcessTrusted() else {
-            return context.element == nil && context.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
-        }
-        let systemWideElement = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(systemWideElement, 0.05)
-        var focusedElementRef: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(
-            systemWideElement,
-            kAXFocusedUIElementAttribute as CFString,
-            &focusedElementRef
-        )
-        guard result == .success, let focusedElementRef,
-              CFGetTypeID(focusedElementRef) == AXUIElementGetTypeID()
-        else {
-            return context.element == nil && context.pid == NSWorkspace.shared.frontmostApplication?.processIdentifier
-        }
-
-        let currentElement = unsafeBitCast(focusedElementRef, to: AXUIElement.self)
-        var currentPID: pid_t = 0
-        AXUIElementGetPid(currentElement, &currentPID)
-        guard currentPID == context.pid else { return false }
-        guard let expectedElement = context.element else { return true }
-        if CFEqual(currentElement, expectedElement) { return true }
-
-        AXUIElementSetMessagingTimeout(currentElement, 0.05)
-        var currentRoleRef: CFTypeRef?
-        let roleResult = AXUIElementCopyAttributeValue(
-            currentElement,
-            kAXRoleAttribute as CFString,
-            &currentRoleRef
-        )
-        guard roleResult == .success, let currentRole = currentRoleRef as? String else { return false }
-        return ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXWebArea", "AXGroup"].contains(currentRole)
-    }
-
-    private static func restoreExactTarget(_ context: RecordingTargetContext, isOutputValid: @escaping @MainActor () -> Bool) async -> Bool {
-        guard isOutputValid(), AXIsProcessTrusted(), context.window != nil, context.element != nil else { return false }
-
-        self.logFocusState("[TypingService] Before restoreExactTarget")
-        let appElement = AXUIElementCreateApplication(context.pid)
-
-        if let window = context.window {
-            _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-            _ = AXUIElementSetAttributeValue(appElement, kAXMainWindowAttribute as CFString, window)
-            _ = AXUIElementSetAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, window)
-            try? await Task.sleep(nanoseconds: 25_000_000)
-        }
-
-        guard isOutputValid(), let element = context.element else { return false }
-
-        for attempt in 0..<3 {
-            guard isOutputValid() else { return false }
-            let result = AXUIElementSetAttributeValue(
-                element,
-                kAXFocusedAttribute as CFString,
-                kCFBooleanTrue
-            )
-            if result == .success, Self.isCurrentlyFocusedElement(element, expectedPID: context.pid) {
-                Self.logFocusState("[TypingService] After restoreExactTarget success")
-                return true
-            }
-            if attempt < 2 {
-                try? await Task.sleep(nanoseconds: 25_000_000)
+        if context.returnsToPane, let lookup = context.paneLookup {
+            guard AXIsProcessTrusted() else { return .failed }
+            switch await lookup.status() {
+            case let .pane(pane):
+                return await self.returnToPane(
+                    isTerminalFocused: { await self.isTerminalFocused(context) },
+                    isPaneFocused: { await TerminalPaneLocator.isFocused(pane) },
+                    focusPane: { await TerminalPaneLocator.focus(pane) },
+                    bringForward: { await self.bringForward(context, focusesElement: false) },
+                    isAppFocused: { await self.hasKeyboardFocus(context.pid) },
+                    isAlive: { isOutputValid() && self.isRunning(context.pid) }
+                )
+            case .unknown:
+                // Only typing on where nothing appears to have moved is safe.
+                let unmoved = await self.isTargetFocused(context, allowsReplacement: false)
+                return unmoved && isOutputValid() ? .alreadyFocused : .failed
+            case .notApplicable:
+                break
             }
         }
+        if await self.isTargetFocused(context) {
+            return isOutputValid() ? .alreadyFocused : .failed
+        }
+        // With neither a field nor a window, a raised app would paste into whatever it happens to focus.
+        guard isOutputValid(), AXIsProcessTrusted(), context.element != nil || context.window != nil else { return .failed }
 
-        let isFocused = Self.isCurrentlyFocusedElement(element, expectedPID: context.pid)
-        Self.logFocusState("[TypingService] After restoreExactTarget final result=\(isFocused)")
-        return isFocused
+        self.logFocusState("[TypingService] Before returning to the recording target")
+        let needsActivation = !self.isFrontmost(context.pid)
+        let returned = await self.waitForDestination(
+            activate: { await self.bringForward(context, focusesElement: true) },
+            isReady: { await self.isTargetFocused(context) },
+            isAlive: {
+                guard isOutputValid(), self.isRunning(context.pid) else { return false }
+                return await self.offMain { self.destinationExists(context) }
+            }
+        )
+        self.logFocusState("[TypingService] After returning to the recording target result=\(returned)")
+        guard returned else { return .failed }
+        return needsActivation ? .activatedForRecovery : .restoredExactTarget
+    }
+
+    /// Returns to one pane of a terminal. The terminal has to be in front with the starting window focused,
+    /// and it has to report the starting pane. Either alone could be another pane, window or panel.
+    static func returnToPane(
+        timeout: Duration = .seconds(1),
+        isTerminalFocused: () async -> Bool,
+        isPaneFocused: () async -> Bool,
+        focusPane: () async -> Bool,
+        bringForward: () async -> Void,
+        isAppFocused: () async -> Bool,
+        isAlive: () async -> Bool
+    ) async -> FocusPreparationResult {
+        guard await isAlive() else { return .failed }
+        if await isTerminalFocused() {
+            if await isPaneFocused(), await isTerminalFocused() {
+                return await isAlive() ? .alreadyFocused : .failed
+            }
+        } else {
+            // The starting tab may still be hidden, so its window is only checked once the pane has focus.
+            guard await self.waitForDestination(
+                timeout: timeout,
+                activate: bringForward,
+                isReady: isAppFocused,
+                isAlive: isAlive
+            ) else { return .failed }
+        }
+        guard await isAlive(), await focusPane() else { return .failed }
+        let returned = await self.waitForDestination(
+            timeout: timeout,
+            activate: bringForward,
+            isReady: {
+                guard await isPaneFocused() else { return false }
+                return await isTerminalFocused()
+            },
+            isAlive: isAlive
+        )
+        return returned ? .restoredPane : .failed
+    }
+
+    /// Activation is asynchronous, so ask again and keep checking until macOS confirms it or time runs out.
+    static func waitForDestination(
+        timeout: Duration = .seconds(1),
+        pollInterval: Duration = .milliseconds(40),
+        reissueInterval: Duration = .milliseconds(300),
+        settleDelay: Duration = .milliseconds(40),
+        activate: () async -> Void,
+        isReady: () async -> Bool,
+        isAlive: () async -> Bool = { true }
+    ) async -> Bool {
+        guard !Task.isCancelled, await isAlive() else { return false }
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        await activate()
+        var nextActivation = clock.now + reissueInterval
+        while !Task.isCancelled, await isAlive() {
+            if await isReady() {
+                // Focus can bounce while the window comes forward, so it must hold briefly.
+                try? await Task.sleep(for: settleDelay)
+                guard !Task.isCancelled else { return false }
+                if await isReady() { return await isAlive() }
+            }
+            let now = clock.now
+            guard now < deadline else { return false }
+            if now >= nextActivation {
+                await activate()
+                nextActivation = now + reissueInterval
+            }
+            try? await Task.sleep(for: pollInterval)
+        }
+        return false
+    }
+
+    /// Accessibility calls wait for the other app, so a busy app must not freeze Escape or the overlay.
+    private static func offMain<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: work()) }
+        }
+    }
+
+    private static func bringForward(_ context: RecordingTargetContext, focusesElement: Bool) async {
+        let needsActivation = !self.isFrontmost(context.pid) && context.pid != ProcessInfo.processInfo.processIdentifier
+        if needsActivation {
+            self.activateAppForRecovery(pid: context.pid)
+        }
+        await self.offMain {
+            let appElement = AXUIElementCreateApplication(context.pid)
+            AXUIElementSetMessagingTimeout(appElement, 0.15)
+            if needsActivation {
+                // macOS may ignore activation requested by a background app, but honors it through Accessibility.
+                _ = AXUIElementSetAttributeValue(appElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+            }
+            if let window = context.window {
+                AXUIElementSetMessagingTimeout(window, 0.15)
+                _ = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+                _ = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+                _ = AXUIElementSetAttributeValue(appElement, kAXMainWindowAttribute as CFString, window)
+                _ = AXUIElementSetAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, window)
+            }
+            if focusesElement, let element = context.element {
+                AXUIElementSetMessagingTimeout(element, 0.15)
+                _ = AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            }
+        }
+    }
+
+    private static func isFrontmost(_ pid: pid_t) -> Bool {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    }
+
+    private static func isRunning(_ pid: pid_t) -> Bool {
+        NSRunningApplication(processIdentifier: pid)?.isTerminated == false
+    }
+
+    private static func hasKeyboardFocus(_ pid: pid_t) async -> Bool {
+        let focusedPID = await self.offMain { self.focusedElementAndPID()?.pid }
+        return focusedPID.map { $0 == pid } ?? self.isFrontmost(pid)
+    }
+
+    private static func isTerminalFocused(_ context: RecordingTargetContext) async -> Bool {
+        guard await self.hasKeyboardFocus(context.pid) else { return false }
+        return await self.offMain { self.isTargetWindowFocused(context) }
+    }
+
+    /// Whether typing now would reach the field the recording started in.
+    private static func isTargetFocused(_ context: RecordingTargetContext, allowsReplacement: Bool = true) async -> Bool {
+        let focus = await self.offMain { self.targetFocus(context, allowsReplacement: allowsReplacement) }
+        return self.isTargetFocused(focus, context: context)
+    }
+
+    private static func isTargetFocused(_ focus: TargetFocus, context: RecordingTargetContext) -> Bool {
+        switch focus {
+        case .target: true
+        case .elsewhere: false
+        // Some apps never expose a focused field. The window is all there is to compare.
+        case let .unreported(windowMatches): context.element == nil && windowMatches && self.isFrontmost(context.pid)
+        }
     }
 
     static func isCapturedFocusStillActive(_ context: RecordingTargetContext) -> Bool {
-        guard AXIsProcessTrusted(),
-              let element = context.element
-        else {
-            return false
-        }
+        // Panes and rebuilt fields take longer to confirm, which `prepareTargetForDelivery` does off the main thread.
+        guard context.paneLookup == nil else { return false }
+        return self.isTargetFocused(self.targetFocus(context, allowsReplacement: false), context: context)
+    }
 
-        return Self.isCurrentlyFocusedElement(element, expectedPID: context.pid)
+    private nonisolated enum TargetFocus: Sendable {
+        case target
+        case elsewhere
+        case unreported(windowMatches: Bool)
+    }
+
+    private nonisolated static func targetFocus(_ context: RecordingTargetContext, allowsReplacement: Bool) -> TargetFocus {
+        guard let focused = self.focusedElementAndPID() else {
+            return .unreported(windowMatches: self.isTargetWindowFocused(context))
+        }
+        guard focused.pid == context.pid else { return .elsewhere }
+        guard let expected = context.element else {
+            return self.isTargetWindowFocused(context) ? .target : .elsewhere
+        }
+        if CFEqual(focused.element, expected) {
+            // For a terminal whose pane is unknown, the window has to match as well.
+            return allowsReplacement || self.isTargetWindowFocused(context) ? .target : .elsewhere
+        }
+        guard allowsReplacement, self.replaces(expected, with: focused.element, context: context) else { return .elsewhere }
+        return .target
+    }
+
+    /// Web and Electron apps rebuild their fields while you speak, or first report only a container.
+    /// Another field stands in for the original only in those two cases.
+    private nonisolated static func replaces(_ original: AXUIElement, with current: AXUIElement, context: RecordingTargetContext) -> Bool {
+        AXUIElementSetMessagingTimeout(current, 0.05)
+        guard let currentRole = self.stringAXAttribute(from: current, attribute: kAXRoleAttribute as CFString) else { return false }
+        let role = self.role(of: original)
+        switch self.fieldReplacement(originalExists: role.exists, originalRole: role.name, currentRole: currentRole) {
+        case .never:
+            return false
+        case .insideOriginal:
+            return self.isElement(current, inside: original)
+        case .samePage:
+            // Another tab or conversation in this window has another title.
+            guard let window = context.window, self.isTargetWindowFocused(context) else { return false }
+            return self.showsSamePage(title: self.title(of: window), expected: context.windowTitle)
+        }
+    }
+
+    /// Without a title there is nothing to tell two pages apart, so they do not match.
+    nonisolated static func showsSamePage(title: String?, expected: String?) -> Bool {
+        guard let expected, !expected.isEmpty else { return false }
+        return title == expected
+    }
+
+    private nonisolated static func title(of window: AXUIElement) -> String? {
+        AXUIElementSetMessagingTimeout(window, 0.05)
+        return self.stringAXAttribute(from: window, attribute: kAXTitleAttribute as CFString)
+    }
+
+    nonisolated enum FieldReplacement: Equatable, Sendable {
+        case never
+        /// The original was a container, so the field must be within it.
+        case insideOriginal
+        /// The original is gone, so the window must still show the same page.
+        case samePage
+    }
+
+    nonisolated static func fieldReplacement(originalExists: Bool, originalRole: String?, currentRole: String) -> FieldReplacement {
+        let containers = ["AXWebArea", "AXGroup"]
+        guard (["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"] + containers).contains(currentRole) else { return .never }
+        guard originalExists else { return .samePage }
+        return originalRole.map(containers.contains) == true ? .insideOriginal : .never
+    }
+
+    private nonisolated static func isElement(_ element: AXUIElement, inside container: AXUIElement) -> Bool {
+        var current = element
+        for _ in 0..<64 {
+            AXUIElementSetMessagingTimeout(current, 0.05)
+            guard let parent = self.copyAXElementAttribute(from: current, attribute: kAXParentAttribute as CFString) else { return false }
+            if CFEqual(parent, container) { return true }
+            current = parent
+        }
+        return false
+    }
+
+    /// An unanswered read still counts as existing: the app may only be busy.
+    private nonisolated static func role(of element: AXUIElement) -> (exists: Bool, name: String?) {
+        AXUIElementSetMessagingTimeout(element, 0.05)
+        var role: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        return (status != .invalidUIElement, role as? String)
+    }
+
+    /// A closed window cannot come back, so fail now instead of raising something else.
+    private nonisolated static func destinationExists(_ context: RecordingTargetContext) -> Bool {
+        (context.window ?? context.element).map { self.role(of: $0).exists } ?? false
+    }
+
+    /// The element with keyboard focus and the app that owns it, in one Accessibility read.
+    private nonisolated static func focusedElementAndPID() -> (element: AXUIElement, pid: pid_t)? {
+        guard AXIsProcessTrusted() else { return nil }
+        let systemWideElement = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWideElement, 0.05)
+        guard let element = self.copyAXElementAttribute(from: systemWideElement, attribute: kAXFocusedUIElementAttribute as CFString) else {
+            return nil
+        }
+        var pid: pid_t = 0
+        AXUIElementGetPid(element, &pid)
+        return (element, pid)
+    }
+
+    private nonisolated static func isTargetWindowFocused(_ context: RecordingTargetContext) -> Bool {
+        guard let expected = context.window else { return true }
+        return self.focusedWindow(pid: context.pid).map { CFEqual($0, expected) } ?? false
+    }
+
+    private nonisolated static func focusedWindow(pid: pid_t) -> AXUIElement? {
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.05)
+        return self.copyAXElementAttribute(from: appElement, attribute: kAXFocusedWindowAttribute as CFString)
     }
 
     private func isGhosttyApplication(pid: pid_t) -> Bool {
@@ -1113,7 +1357,8 @@ final class TypingService {
             }
 
             try? await Task.sleep(nanoseconds: 50_000_000)
-            guard isOutputValid(), Self.isExactFocusTargetActive(requiredFocusTarget),
+            guard await requiredFocusTarget.isPaneFocused(),
+                  isOutputValid(), Self.isExactFocusTargetActive(requiredFocusTarget),
                   Self.userInputAllowsSend(since: rejectsSendAfterInputSince),
                   await self.postReturnKey(postInsertionKey, targetPID: preferredTargetPID)
             else {
@@ -1434,34 +1679,6 @@ final class TypingService {
                 }
             }
         }
-    }
-
-    private nonisolated static func isCurrentlyFocusedElement(_ expectedElement: AXUIElement, expectedPID: pid_t) -> Bool {
-        let systemWideElement = AXUIElementCreateSystemWide()
-        var focusedElementRef: CFTypeRef?
-        let result = AXUIElementCopyAttributeValue(
-            systemWideElement,
-            kAXFocusedUIElementAttribute as CFString,
-            &focusedElementRef
-        )
-        guard result == .success, let focusedElementRef else { return false }
-        guard CFGetTypeID(focusedElementRef) == AXUIElementGetTypeID() else { return false }
-
-        let currentElement = unsafeBitCast(focusedElementRef, to: AXUIElement.self)
-        if CFEqual(currentElement, expectedElement) { return true }
-
-        var currentPID: pid_t = 0
-        AXUIElementGetPid(currentElement, &currentPID)
-        guard currentPID == expectedPID else { return false }
-
-        var currentRoleRef: CFTypeRef?
-        let roleResult = AXUIElementCopyAttributeValue(
-            currentElement,
-            kAXRoleAttribute as CFString,
-            &currentRoleRef
-        )
-        guard roleResult == .success, let currentRole = currentRoleRef as? String else { return false }
-        return ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXWebArea", "AXGroup"].contains(currentRole)
     }
 
     private nonisolated func insertTextBulkInstant(_ text: String, targetPID: pid_t, isOutputValid: () -> Bool) -> Bool {

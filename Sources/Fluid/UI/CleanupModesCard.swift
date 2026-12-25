@@ -296,7 +296,7 @@ struct CleanupModesCard: View {
         FluidSurfaceCard(padding: FluidSettingsLayout.rowInset) {
             VStack(alignment: .leading, spacing: spacing.lg) {
                 HStack(spacing: spacing.sm) {
-                    Text("Fluid Intelligence")
+                    Text(PrivateAIProviderFeature.onDeviceCleanupName)
                         .fluidText(.groupTitle)
                         .foregroundStyle(self.theme.look.text)
                     FluidChip(text: "On device", systemImage: "lock.fill", style: .accent)

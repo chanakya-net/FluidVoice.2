@@ -65,7 +65,8 @@ final nonisolated class DictationContextCapture: @unchecked Sendable {
         let request = DictationContextReader.Request(
             pid: target.pid,
             bundleID: target.bundleIdentifier,
-            window: target.window,
+            // Without a focused field there is nothing to say the window may be read.
+            window: target.element == nil ? nil : target.window,
             element: target.element,
             textBeforeCursor: textBeforeCursor,
             isEnabled: settings.dictationScreenContextEnabled
@@ -83,7 +84,8 @@ final nonisolated class DictationContextCapture: @unchecked Sendable {
         let request = DictationContextReader.Request(
             pid: target.pid,
             bundleID: target.bundleIdentifier,
-            window: target.window,
+            // Without a focused field there is nothing to say the window may be read.
+            window: target.element == nil ? nil : target.window,
             element: target.element,
             textBeforeCursor: nil,
             isEnabled: true

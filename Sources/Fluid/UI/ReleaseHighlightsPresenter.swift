@@ -58,7 +58,7 @@ struct ReleaseHighlightsPresenter: ViewModifier {
     @State private var pendingDestination: ReleaseHighlightsContent.Destination?
     private let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
     private let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
-    private let highlights = ReleaseHighlightsContent.current(hasPrivateAI: PrivateAIProviderFeature.shared.isAvailable)
+    private let highlights = ReleaseHighlightsContent.current(hasPrivateAI: PrivateAIProviderFeature.offersFluidIntelligence)
     private let coordinator = ReleaseHighlightsCoordinator.shared
 
     private final class WindowReference {

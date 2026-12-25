@@ -142,9 +142,9 @@ nonisolated struct MediaHelperResult {
 
 /// Private process plumbing; never runs on the main actor.
 nonisolated enum MediaHelperProcess {
-    static func run(arguments: [String], timeout: TimeInterval = 1.0) -> MediaHelperResult {
+    static func run(executable: String = "/usr/bin/perl", arguments: [String], timeout: TimeInterval = 1.0) -> MediaHelperResult {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
         let output = Pipe()
         let errors = Pipe()
@@ -201,7 +201,7 @@ private final nonisolated class MediaHelperDeadline: @unchecked Sendable {
         defer { self.lock.unlock() }
         guard !self.finished, self.process.isRunning else { return }
         self.expired = true
-        // This is our own one-shot Perl child, with no user state to flush.
+        // This is our own one-shot child, with no user state to flush.
         kill(self.process.processIdentifier, SIGKILL)
     }
 

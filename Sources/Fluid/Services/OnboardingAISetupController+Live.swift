@@ -3,6 +3,7 @@ import Foundation
 extension OnboardingAISetupController {
     static let live: OnboardingAISetupController = .init(dependencies: Dependencies(
         recommend: {
+            guard PrivateAIProviderFeature.shared.isFluidIntelligence else { return try OnboardingAISetupController.builtInModel() }
             guard PrivateFeatures.privateAIProvider else { throw PrivateAIUnavailableError() }
             let hardware = await PrivateAIMacHardware.current()
             guard CPUArchitecture.isAppleSilicon, PrivateAIProviderFeature.shared.isAvailable,
@@ -50,6 +51,22 @@ extension OnboardingAISetupController {
             DebugLogger.shared.info("Persisted pending=\($0)", source: "OnboardingAI")
         }
     ))
+
+    /// Without Fluid Intelligence, setup offers only what the Mac already has. Setup downloads in the background, and
+    /// nobody has asked for the open models yet; Models offers those.
+    private static func builtInModel() throws -> Model {
+        guard CPUArchitecture.isAppleSilicon else {
+            throw SetupError(message: "Cleanup on this Mac needs Apple silicon.")
+        }
+        let model = OnDeviceCleanupFeature.appleIntelligence
+        guard PrivateAIModelRegistry.model(id: model.id) != nil else {
+            throw SetupError(message: "After setup, you can download a cleanup model in Models.")
+        }
+        guard PrivateAIIntegrationService.isModelInstalled(model, useCache: false) else {
+            throw SetupError(message: model.notInstalledMessage)
+        }
+        return Model(id: model.id, name: model.displayName, byteCount: nil, installed: true)
+    }
 
     private struct SetupError: LocalizedError {
         let message: String

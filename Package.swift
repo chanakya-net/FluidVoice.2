@@ -10,6 +10,7 @@ let package = Package(
     ],
     dependencies: [
         .package(path: "Vendor/WebRTCAudioProcessing"),
+        .package(path: "Vendor/Llama"),
         .package(url: "https://github.com/hummingbird-project/hummingbird.git", from: "2.28.1"),
         .package(url: "https://github.com/altic-dev/FluidAudio.git", revision: "296b04be9cb0f05c62bcb0ad12efe54d98c7bf1f"),
         .package(url: "https://github.com/altic-dev/DynamicNotchKit.git", revision: "50dc8565469cc80bbbe3c0d5dd902585a2d67986"),
@@ -32,11 +33,13 @@ let package = Package(
                 "DynamicNotchKit",
                 .product(name: "Hummingbird", package: "hummingbird"),
                 .product(name: "FluidAEC3Bridge", package: "WebRTCAudioProcessing"),
+                .product(name: "llama", package: "Llama"),
                 .product(name: "TranscribeCpp", package: "transcribe-cpp-swift"),
                 .product(name: "ZeppelinEmbed", package: "zeppelin-embed"),
             ],
             resources: [
                 .copy("Resources/cohere-metal-LICENSE.txt"),
+                .copy("Resources/llama-cpp-LICENSE.txt"),
                 .copy("Resources/speech-model-check.pcm"),
                 .process("Resources/FluidSpeechProPreprocessor.mlpackage"),
             ],

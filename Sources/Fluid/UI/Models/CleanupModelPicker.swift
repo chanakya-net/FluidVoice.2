@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// What the cleanup page lists for one language. Pure so it can be tested without the UI.
@@ -65,6 +66,18 @@ extension PrivateAIRegisteredModel {
     }
 }
 
+extension View {
+    /// Runs `action` when the app comes back to the front, where Apple Intelligence may have been turned on or off
+    /// in System Settings meanwhile.
+    func onAppleIntelligenceRecheck(_ action: @escaping () -> Void) -> some View {
+        self.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard !PrivateAIProviderFeature.shared.isFluidIntelligence else { return }
+            PrivateAIIntegrationService.invalidateInstalledModelCache()
+            action()
+        }
+    }
+}
+
 struct CleanupModelPicker<Back: View>: View {
     @Environment(\.theme) private var theme
     @ObservedObject var controller: PrivateAISettingsController
@@ -77,6 +90,8 @@ struct CleanupModelPicker<Back: View>: View {
 
     @State private var files: [String: PrivateAIModelFiles] = [:]
     @State private var sort = ModelPickerSort.suggested
+    /// Counts returns to the app, such as from turning on Apple Intelligence in System Settings.
+    @State private var activation = 0
 
     private static var columns: ModelPickerColumns {
         ModelPickerColumns(first: "Speed", second: "Quality", scale: 5)
@@ -85,6 +100,7 @@ struct CleanupModelPicker<Back: View>: View {
     private struct ReadIdentity: Equatable {
         let selectedID: String
         let busy: Bool
+        let activation: Int
     }
 
     private var selectedModel: PrivateAIRegisteredModel? {
@@ -98,7 +114,7 @@ struct CleanupModelPicker<Back: View>: View {
             return ModelPickerRow(
                 id: model.id,
                 name: model.displayName,
-                logo: .cleanup,
+                logo: .cleanup(for: model),
                 firstValue: presentation.speed,
                 secondValue: presentation.intelligence,
                 notListedNote: !self.content.hasNoListedMatch && support == .notListed,
@@ -139,12 +155,13 @@ struct CleanupModelPicker<Back: View>: View {
                 self.footer(model)
             }
         }
-        .task(id: ReadIdentity(selectedID: self.controller.privateAISelectedModelID, busy: self.controller.isBusy)) {
+        .task(id: ReadIdentity(selectedID: self.controller.privateAISelectedModelID, busy: self.controller.isBusy, activation: self.activation)) {
             guard !self.controller.isBusy else { return }
             let files = await PrivateAISettingsController.readModelFiles(self.content.listed)
             guard !Task.isCancelled else { return }
             self.files = files
         }
+        .onAppleIntelligenceRecheck { self.activation += 1 }
     }
 
     private var memoryText: String? {
@@ -170,7 +187,7 @@ struct CleanupModelPicker<Back: View>: View {
         let languageNames = model.supportedLanguageIDs.map(VoiceEngineLanguageCatalog.displayName(forLanguageID:))
         ModelPickerDetailHeader(
             title: model.displayName,
-            logo: .cleanup,
+            logo: .cleanup(for: model),
             summary: self.summary(model, presentation: presentation, isSuggested: isSuggested)
         )
         if languageNames.isEmpty {
@@ -213,11 +230,13 @@ struct CleanupModelPicker<Back: View>: View {
         } else if self.controller.isActive(model, installed: files?.installed == true) {
             FluidStatusLabel(text: "In use")
         } else {
-            if let failure = state.failureMessage(for: model.id) {
+            if files?.installed == false, model.isBuiltIntoMacOS {
+                FluidWarningLabel(model.notInstalledMessage).lineLimit(2).help(model.notInstalledMessage)
+            } else if let failure = state.failureMessage(for: model.id) {
                 FluidWarningLabel(failure).lineLimit(1).help(failure)
             }
             Spacer(minLength: 0)
-            Button(self.primaryTitle(installed: installed, needsDownload: needsDownload)) {
+            Button(self.primaryTitle(model, installed: installed, needsDownload: needsDownload)) {
                 self.controller.previewModel(model.id)
                 self.controller.usePreviewModel(isInstalled: installed, onReady: {})
             }
@@ -226,10 +245,10 @@ struct CleanupModelPicker<Back: View>: View {
         }
     }
 
-    private func primaryTitle(installed: Bool, needsDownload: Bool) -> String {
+    private func primaryTitle(_ model: PrivateAIRegisteredModel, installed: Bool, needsDownload: Bool) -> String {
         if needsDownload { return "Download again" }
         let verb = self.content.hasNoListedMatch ? "try" : "use"
-        return installed ? (self.content.hasNoListedMatch ? "Try this model" : "Use this model") : "Download and \(verb)"
+        return installed || model.isBuiltIntoMacOS ? (self.content.hasNoListedMatch ? "Try this model" : "Use this model") : "Download and \(verb)"
     }
 
     private func status(_ text: String) -> some View {

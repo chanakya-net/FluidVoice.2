@@ -6,7 +6,7 @@ nonisolated struct StatsSnapshot {
     var totalWords = 0
     var totalTranscriptions = 0
     var totalCharacters = 0
-    /// Words Fluid Intelligence changed, dropped or added compared with the raw transcript.
+    /// Words that cleanup on this Mac changed, dropped or added compared with the raw transcript.
     var fluidFixedWords = 0
     var hasFluidIntelligenceUse = false
     /// Words and recording time from entries that carry a real audio length.
@@ -127,6 +127,8 @@ nonisolated struct StatsSnapshot {
             if entry.wasAIProcessed { result.aiProcessedCount += 1 }
             if entry.wasAIProcessed, entry.processingModel?.lowercased().hasPrefix("fluid-1") == true {
                 result.hasFluidIntelligenceUse = true
+                result.fluidFixedWords += Self.changedWordCount(raw: entry.rawText, processed: entry.processedText)
+            } else if entry.wasAIProcessed, OnDeviceCleanupFeature.models.contains(where: { $0.id == entry.processingModel }) {
                 result.fluidFixedWords += Self.changedWordCount(raw: entry.rawText, processed: entry.processedText)
             }
         }

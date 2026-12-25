@@ -2,7 +2,7 @@ import AppKit
 import Combine
 
 enum PrivateAIModelLoadState: Equatable {
-    static let missingModelMessage = "Model file is not installed."
+    nonisolated static let missingModelMessage = "Model file is not installed."
 
     case idle
     case downloadRequired(modelID: String)
@@ -528,7 +528,7 @@ final class PrivateAISettingsController: ObservableObject {
         guard let operation = self.beginOperation(for: model.id) else { return }
         guard self.dependencies.isModelInstalled(model) else {
             self.session.finish(operation)
-            self.recordFailure(modelID: model.id, message: PrivateAIModelLoadState.missingModelMessage)
+            self.recordFailure(modelID: model.id, message: model.notInstalledMessage)
             return
         }
 
@@ -625,7 +625,7 @@ final class PrivateAISettingsController: ObservableObject {
                 guard await Task.detached(priority: .utility, operation: {
                     isModelInstalled(model)
                 }).value else {
-                    throw MaintenanceError(message: PrivateAIModelLoadState.missingModelMessage)
+                    throw MaintenanceError(message: model.notInstalledMessage)
                 }
                 let verify = {
                     self.privateAILoadState = .loading(modelID: model.id)

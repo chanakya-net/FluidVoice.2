@@ -235,7 +235,7 @@ struct StatsView: View {
     // MARK: - Transcriptions Card
 
     private var fluidIntelligenceCard: some View {
-        StatCard(title: "Fluid Intelligence") {
+        StatCard(title: PrivateAIProviderFeature.onDeviceCleanupName) {
             VStack(alignment: .leading, spacing: 8) {
                 Text(self.formatNumber(self.stats.fluidFixedWords))
                     .fluidText(.metric)

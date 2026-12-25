@@ -171,19 +171,21 @@ struct OnboardingAIEnhancementStepView: View {
         VStack(spacing: 10) {
             FluidOnboardingCompactAppIconMark(size: 40)
                 .padding(.bottom, 4)
-            Text(self.setup.model.map { "Meet \($0.name)" } ?? "Meet Fluid Intelligence")
+            Text(self.setup.model.map { "Meet \($0.name)" } ?? "Meet \(PrivateAIProviderFeature.onDeviceCleanupName)")
                 .font(.fluidSystem(size: 28, weight: .semibold))
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
-            Text("Exclusive to FluidVoice. Optimized for your Mac. It turns your spoken words into clear, formatted text. Entirely on your device.")
+            Text(PrivateAIProviderFeature.shared.isFluidIntelligence
+                ? "Exclusive to FluidVoice. Optimized for your Mac. It turns your spoken words into clear, formatted text. Entirely on your device."
+                : "It turns your spoken words into clear, formatted text. Entirely on your device.")
                 .font(.fluidSystem(size: 15, weight: .medium))
                 .foregroundStyle(.white.opacity(0.64))
                 .multilineTextAlignment(.center)
                 .lineSpacing(4)
                 .frame(maxWidth: 540)
             if !self.isReady {
-                Text("Fluid Intelligence can…")
+                Text("\(PrivateAIProviderFeature.onDeviceCleanupName) can…")
                     .font(.fluidSystem(size: 20, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.8))
                     .padding(.top, 4)
@@ -204,7 +206,7 @@ struct OnboardingAIEnhancementStepView: View {
                 FluidWarningLabel(error)
             }
             if self.setup.phase == .unavailable {
-                Text("Fluid Intelligence isn't available right now. You can finish setup and try again later.")
+                Text("\(PrivateAIProviderFeature.onDeviceCleanupName) isn't available right now. You can finish setup and try again later.")
                     .font(self.theme.typography.caption)
                     .foregroundStyle(.white.opacity(0.64))
                     .multilineTextAlignment(.center)
@@ -303,7 +305,7 @@ struct OnboardingAIEnhancementStepView: View {
         switch self.setup.phase {
         case .loading: "Preparing the model for your Mac. This can take a little while."
         case .cancelling: "Cancelling setup… You can go back or set this up later."
-        default: "Preparing Fluid Intelligence…"
+        default: "Preparing \(PrivateAIProviderFeature.onDeviceCleanupName)…"
         }
     }
 
@@ -353,14 +355,14 @@ struct OnboardingAIEnhancementStepView: View {
             HStack(alignment: .top, spacing: 24) {
                 self.modeSummary(
                     name: "Basic",
-                    subtitle: "Without Fluid Intelligence",
+                    subtitle: "Without \(PrivateAIProviderFeature.onDeviceCleanupName)",
                     detail: "Keeps your words as spoken, including mistakes.",
                     smart: false
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
                 self.modeSummary(
                     name: SettingsStore.DictationModeLabels.smart,
-                    subtitle: "With Fluid Intelligence",
+                    subtitle: "With \(PrivateAIProviderFeature.onDeviceCleanupName)",
                     detail: "Removes rambling, fixes mistakes, and formats your text.",
                     smart: true
                 )

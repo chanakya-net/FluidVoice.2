@@ -1742,7 +1742,7 @@ struct ContentView: View {
                 savesTranscriptionHistory: SettingsStore.shared.saveTranscriptionHistory,
                 savesAudioWithTranscriptionHistory: SettingsStore.shared.saveAudioWithTranscriptionHistory,
                 overlayAtBottom: self.settings.overlayPosition == .bottom,
-                privateAIAvailable: PrivateAIProviderFeature.shared.isAvailable,
+                privateAIAvailable: PrivateAIProviderFeature.offersFluidIntelligence,
                 seasonalTheme: self.seasonalTheme.current
             )
         )
@@ -1769,7 +1769,9 @@ struct ContentView: View {
         .buttonStyle(MainSidebarButtonStyle(isSelected: self.isHelpHighlighted, highlightInset: 3))
         .help("Open FluidVoice Help")
         .accessibilityLabel("Help")
-        .accessibilityHint("Documentation, what’s new, change logs, feedback, Fluid Intelligence demo, and replay onboarding")
+        .accessibilityHint(PrivateAIProviderFeature.offersFluidIntelligence
+            ? "Documentation, what’s new, change logs, feedback, Fluid Intelligence demo, and replay onboarding"
+            : "Documentation, what’s new, change logs, feedback, and replay onboarding")
         .accessibilityAddTraits(self.isOnHelpPage ? .isSelected : [])
         // Help sits at the bottom of the window, so its menu opens upward.
         .fluidPopover(isPresented: self.$isHelpMenuPresented, arrowEdge: .top) {
@@ -1785,7 +1787,7 @@ struct ContentView: View {
             FluidMenuItem(title: "Change logs", systemImage: "doc.text.magnifyingglass") { self.navigateToApp(.changelog) }
             FluidMenuItem(title: "Send feedback", systemImage: "envelope") { self.navigateToApp(.feedback) }
             FluidMenuDivider()
-            if PrivateAIProviderFeature.shared.isAvailable {
+            if PrivateAIProviderFeature.offersFluidIntelligence {
                 FluidMenuItem(title: "Try Fluid Intelligence", systemImage: "sparkles") { self.showsFluidIntelligenceDemo = true }
                     .disabled(self.asr.isRunningOrStarting || NotchContentState.shared.isProcessing || DictationPromptTestCoordinator.shared.isActive)
             }
@@ -2361,12 +2363,18 @@ struct ContentView: View {
             enabled: self.settings.spokenSendEnabled || self.activeDictationAutoSend,
             isRecording: self.asr.isRunning
         )
-        let targetContext = TypingService.captureRecordingTargetContext()
+        var targetContext = TypingService.captureRecordingTargetContext()
+        // Sending presses Return, so it needs the pane even when dictation follows the cursor.
+        if self.settings.returnDictationToStartingField || self.settings.spokenSendEnabled || self.activeDictationAutoSend {
+            let paneLookup = targetContext.flatMap { TypingService.startPaneLookup(for: $0) }
+            targetContext?.paneLookup = paneLookup
+        }
         if let targetContext, let element = targetContext.element {
             self.recordingFocusTarget = TypingService.CapturedFocusTarget(
                 pid: targetContext.pid,
                 window: targetContext.window,
-                element: element
+                element: element,
+                paneLookup: targetContext.paneLookup
             )
         } else {
             self.recordingFocusTarget = TypingService.captureSystemFocusTarget()
@@ -2456,7 +2464,12 @@ struct ContentView: View {
     private func captureDictationStopSnapshot(slot: SettingsStore.DictationShortcutSlot) -> DictationStopSnapshot {
         let returnToStartingField = self.settings.returnDictationToStartingField
         let originalTarget = NotchContentState.shared.recordingTargetContext
-        let current = returnToStartingField ? nil : TypingService.captureFocusedElementForStop(reusingWindowFrom: originalTarget)
+        var current = returnToStartingField ? nil : TypingService.captureFocusedElementForStop(reusingWindowFrom: originalTarget)
+        if self.settings.spokenSendEnabled || self.activeDictationAutoSend {
+            let paneLookup = current.flatMap { TypingService.startPaneLookup(for: $0) }
+            current?.paneLookup = paneLookup
+            current?.returnsToPane = false
+        }
         let ownPID = ProcessInfo.processInfo.processIdentifier
         let isOverlay = current?.pid == ownPID && (NSApp.keyWindow == nil || NSApp.keyWindow is NSPanel)
         let useOriginal = returnToStartingField || isOverlay
@@ -2498,7 +2511,10 @@ struct ContentView: View {
     private func showStoppedDictationDeliveryFailure(_ failure: TextDeliveryFailure, transcript: String, snapshot: DictationStopSnapshot?) {
         if let snapshot {
             // Retry retains its captured-target behavior, now for the field selected at stop.
-            NotchContentState.shared.recordingTargetContext = snapshot.target
+            // The user may move before retrying, so the pane has to be confirmed again.
+            var target = snapshot.target
+            target?.returnsToPane = true
+            NotchContentState.shared.recordingTargetContext = target
             NotchContentState.shared.recordingTargetPID = snapshot.target?.pid
         }
         self.showTextDeliveryFailure(failure, transcript: transcript)
@@ -2509,7 +2525,7 @@ struct ContentView: View {
         let context = NotchContentState.shared.recordingTargetContext
         let focusedPID = TypingService.currentFocusedPID()
         let pidFinishedAt = ProcessInfo.processInfo.systemUptime
-        let checksElement = returnToStartingField && context?.pid == focusedPID && context?.element != nil
+        let checksElement = returnToStartingField && context != nil && context?.pid == focusedPID
         let elementIsFocused = !checksElement || context.map { TypingService.isCapturedFocusStillActive($0) } == true
         let target = DictationTargetPolicy.resolve(
             returnToStartingField: returnToStartingField,
@@ -3106,7 +3122,8 @@ struct ContentView: View {
             stopSnapshot?.completeWindowAndContext(
                 window: stopContext.window,
                 windowTitle: stopContext.windowTitle,
-                precedingText: stopContext.precedingText
+                precedingText: stopContext.precedingText,
+                targetTitle: stopContext.targetTitle
             )
         }
         if let contextCapture, self.overlayLifecycleID == expectedOverlayLifecycleID,
@@ -4356,9 +4373,7 @@ struct ContentView: View {
         self.menuBarManager.setProcessing(true)
         NotchOverlayManager.shared.updateTranscriptionText("Inserting")
         let typingTarget = self.resolveTypingTargetPID()
-        if typingTarget.shouldRestoreOriginalFocus,
-           !(await self.prepareRecordingTargetForDelivery(transcript, keepBackup: SettingsStore.shared.copyTranscriptionToClipboard))
-        {
+        guard await self.prepareRecordingTargetForDelivery(transcript, keepBackup: SettingsStore.shared.copyTranscriptionToClipboard) else {
             self.showTextDeliveryFailure(.targetRestoreFailed, transcript: transcript)
             return
         }
