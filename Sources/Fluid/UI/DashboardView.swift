@@ -110,7 +110,7 @@ struct DashboardView: View {
     }
 
     private var supportsScreenContext: Bool {
-        PrivateAIProviderFeature.shared.isAvailable && CPUArchitecture.isAppleSilicon
+        PrivateAIProviderFeature.offersFluidIntelligence && CPUArchitecture.isAppleSilicon
     }
 
     var body: some View {
@@ -180,7 +180,7 @@ struct DashboardView: View {
         VStack(alignment: .leading, spacing: 28) {
             self.statistics(layout: layout)
             if self.stats.snapshot != nil, FluidIntelligenceInvitation.shouldShow(
-                available: PrivateAIProviderFeature.shared.isAvailable,
+                available: PrivateAIProviderFeature.offersFluidIntelligence,
                 dismissed: self.settings.fluidIntelligenceInvitationDismissed,
                 hasUsed: self.settings.hasUsedFluidIntelligence || self.stats.snapshot?.hasFluidIntelligenceUse == true
             ) {
@@ -212,7 +212,7 @@ struct DashboardView: View {
                 self.stat("Streak", value: streak.map { "\($0) \($0 == 1 ? "day" : "days")" } ?? "—", detail: "keep it going")
                 // Quiet proof that Smart mode earns its keep; absent until it has fixed something.
                 if fixed > 0 {
-                    self.stat("Fluid Intelligence", value: fixed.formatted(), detail: "words fixed for you")
+                    self.stat(PrivateAIProviderFeature.onDeviceCleanupName, value: fixed.formatted(), detail: "words fixed for you")
                 }
             }
             .fixedSize(horizontal: false, vertical: true)

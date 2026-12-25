@@ -15,11 +15,13 @@ struct FluidIntelligenceLiveSection<Management: View>: View {
     @State private var verificationError: String?
     @State private var verifiedModelName = ""
     @State private var snapshots: [String: PrivateAIModelFiles] = [:]
+    @State private var activation = 0
 
     private struct ReadIdentity: Equatable {
         let selectedID: String
         let backendID: String
         let busy: Bool
+        let activation: Int
     }
 
     private var models: [PrivateAIRegisteredModel] {
@@ -27,12 +29,14 @@ struct FluidIntelligenceLiveSection<Management: View>: View {
     }
 
     private var readIdentity: ReadIdentity {
-        ReadIdentity(selectedID: self.controller.privateAISelectedModelID, backendID: self.backendID, busy: self.controller.isBusy)
+        ReadIdentity(selectedID: self.controller.privateAISelectedModelID, backendID: self.backendID, busy: self.controller.isBusy, activation: self.activation)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: self.theme.metrics.spacing.lg) {
-            FluidManagementRow(title: "Use for dictation", detail: "Use Fluid Intelligence as your default cleanup provider.") {
+            FluidManagementRow(title: "Use for dictation", detail: PrivateAIProviderFeature.shared.isFluidIntelligence
+                ? "Use Fluid Intelligence as your default cleanup provider."
+                : "Clean up with a model on this Mac by default.") {
                 ProviderDefaultSwitch(
                     isCurrent: self.isPrimary,
                     isEnabled: self.isVerified && !self.controller.isBusy,
@@ -62,6 +66,7 @@ struct FluidIntelligenceLiveSection<Management: View>: View {
                 }
             }
         }
+        .onAppleIntelligenceRecheck { self.activation += 1 }
         .task(id: self.readIdentity) {
             self.snapshots = [:]
             guard !self.controller.isBusy else { return }
@@ -101,6 +106,8 @@ struct FluidIntelligenceLiveSection<Management: View>: View {
                     .fluidText(.label).lineLimit(2)
             } else if self.controller.privateAILoadState.isLoading(model.id) {
                 Text("Preparing model…").fluidText(.label)
+            } else if files?.installed == false, model.isBuiltIntoMacOS {
+                FluidWarningLabel(model.notInstalledMessage).fixedSize(horizontal: false, vertical: true)
             } else if needsDownload {
                 Text("Model files are missing. Download again to repair.")
                     .fluidText(.label)
@@ -120,7 +127,7 @@ struct FluidIntelligenceLiveSection<Management: View>: View {
                             .foregroundStyle(self.theme.look.secondaryText)
                             .accessibilityLabel("Download size: \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
                     }
-                    Button(needsDownload ? "Download again" : files?.installed == false ? "Download" : "Activate") {
+                    Button(needsDownload ? "Download again" : files?.installed == false && !model.isBuiltIntoMacOS ? "Download" : "Activate") {
                         guard let files else { return }
                         self.controller.previewModel(model.id)
                         self.controller.usePreviewModel(isInstalled: files.installed && !needsDownload, onReady: {})

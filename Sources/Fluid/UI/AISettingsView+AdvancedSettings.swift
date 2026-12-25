@@ -71,7 +71,10 @@ extension AIEnhancementSettingsView {
     /// Only when the modes cannot apply: no model, cleanup off, or the dictation key set to an AI provider style.
     private func cleanupModesNotice(available: Bool) -> CleanupModesCard.Notice? {
         guard available else {
-            return .init(message: "Download a Fluid Intelligence model to clean up on this Mac.", actionTitle: "Open Models") {
+            let message = PrivateAIProviderFeature.shared.isFluidIntelligence
+                ? "Download a Fluid Intelligence model to clean up on this Mac."
+                : "Choose a cleanup model in Models to clean up on this Mac."
+            return .init(message: message, actionTitle: "Open Models") {
                 AppNavigationRouter.shared.request(.cleanupModel)
             }
         }

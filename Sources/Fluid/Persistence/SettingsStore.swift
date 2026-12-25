@@ -264,7 +264,11 @@ final class SettingsStore: ObservableObject {
         /// The overlay pill's short form, as Smart is for Smart — Fluid-1.
         static let external = "External"
         static let smart = "Smart"
-        static let smartWithModel = "\(smart) — Fluid-1"
+        static var smartWithModel: String {
+            guard !PrivateAIProviderFeature.shared.isFluidIntelligence else { return "\(smart) — Fluid-1" }
+            let model = PrivateAIIntegrationService.selectedModel.displayName
+            return model.isEmpty ? smart : "\(smart) — \(model)"
+        }
     }
 
     enum DictationPromptSelection: Equatable {
@@ -2010,9 +2014,9 @@ final class SettingsStore: ObservableObject {
         }
     }
 
-    /// Opt in to restoring the field captured at recording start.
+    /// Return to the field captured at recording start. On unless the user turned it off.
     var returnDictationToStartingField: Bool {
-        get { self.defaults.bool(forKey: Keys.returnDictationToStartingField) }
+        get { self.defaults.object(forKey: Keys.returnDictationToStartingField) as? Bool ?? true }
         set {
             objectWillChange.send()
             self.defaults.set(newValue, forKey: Keys.returnDictationToStartingField)

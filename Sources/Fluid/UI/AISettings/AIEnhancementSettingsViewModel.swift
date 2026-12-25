@@ -406,7 +406,7 @@ final class AIEnhancementSettingsViewModel: ObservableObject {
 
         guard PrivateAIIntegrationService.isModelInstalled(currentModel) else {
             self.updateConnectionStatus(.failed, for: providerID)
-            self.setConnectionError(PrivateAIModelLoadState.missingModelMessage, for: providerID)
+            self.setConnectionError(currentModel.notInstalledMessage, for: providerID)
             return false
         }
 

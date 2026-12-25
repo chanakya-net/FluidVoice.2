@@ -99,6 +99,7 @@ enum SettingsSearchTarget: Hashable {
              .microphonePermission,
              .copyToClipboard,
              .textInsertionMode,
+             .returnToStartingField,
              .transcriptionHistory,
              .audioHistory,
              .audioStorage,
@@ -136,7 +137,7 @@ enum SettingsSearchTarget: Hashable {
         case .dataAndDiagnostics, .backupAndRestore, .debugLogs:
             return .dataAndDiagnostics
 
-        case .experimental, .returnToStartingField, .fasterLongDictation, .dictionaryMatcherExperiments, .historyPerformance, .dictationScreenContext:
+        case .experimental, .fasterLongDictation, .dictionaryMatcherExperiments, .historyPerformance, .dictationScreenContext:
             return .experimental
         }
     }
@@ -189,7 +190,7 @@ struct SettingsSearchAvailability {
             savesTranscriptionHistory: settings.saveTranscriptionHistory,
             savesAudioWithTranscriptionHistory: settings.saveAudioWithTranscriptionHistory,
             overlayAtBottom: settings.overlayPosition == .bottom,
-            privateAIAvailable: PrivateAIProviderFeature.shared.isAvailable,
+            privateAIAvailable: PrivateAIProviderFeature.offersFluidIntelligence,
             seasonalTheme: SeasonalTheme.shared.current
         )
     }
@@ -210,6 +211,7 @@ struct SettingsSearchAvailability {
              .holdSpaceToMute,
              .copyToClipboard,
              .textInsertionMode,
+             .returnToStartingField,
              .spokenSend,
              .transcriptionHistory,
              .audioHistory,
@@ -459,7 +461,7 @@ enum SettingsSearchIndex {
         .init(
             target: .returnToStartingField,
             title: "Return to Starting Field",
-            terms: ["experimental dictation paste cursor focus original starting app destination switch apps"]
+            terms: ["dictation paste cursor focus original starting app destination switch apps terminal pane split tab Rex Ghostty"]
         ),
         .init(
             target: .fasterLongDictation,

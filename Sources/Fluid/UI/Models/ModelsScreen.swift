@@ -16,6 +16,7 @@ struct ModelsScreen: View {
 
     @State private var memoryBytes: UInt64?
     @State private var recommendedCleanupModelID: String?
+    @State private var activation = 0
     /// Kept here so the highlighted model survives a visit to Manage.
     @State private var highlightedCleanupModelID: String?
     @State private var selectedCleanupFiles: PrivateAIModelFiles?
@@ -112,9 +113,12 @@ struct ModelsScreen: View {
             let recommendation = await PrivateAIHardwareRecommendation.current()
             guard !Task.isCancelled else { return }
             self.memoryBytes = hardware.memoryBytes
-            self.recommendedCleanupModelID = recommendation.model.rawValue
+            self.recommendedCleanupModelID = PrivateAIProviderFeature.shared.isFluidIntelligence
+                ? recommendation.model.rawValue
+                : OnDeviceCleanupFeature.recommendedModelID(memoryBytes: hardware.memoryBytes)
         }
-        .task(id: "\(self.cleanup.privateAISelectedModelID)|\(self.cleanup.isBusy)") {
+        .onAppleIntelligenceRecheck { self.activation += 1 }
+        .task(id: "\(self.cleanup.privateAISelectedModelID)|\(self.cleanup.isBusy)|\(self.activation)") {
             guard !self.cleanup.isBusy else { return }
             let selected = self.cleanup.selectedPrivateAIModel
             let files = await PrivateAISettingsController.readModelFiles([selected])
@@ -205,7 +209,7 @@ struct ModelsScreen: View {
         }
         if self.isCleanupAvailable {
             ModelsCard(
-                symbol: .logo(.cleanup),
+                symbol: .logo(.cleanup(for: self.cleanup.selectedPrivateAIModel)),
                 title: "Cleanup model",
                 detail: self.cleanup.selectedPrivateAIModel.displayName,
                 // Where the model runs, whether or not dictation uses it right now; the status says when it doesn't.
@@ -217,10 +221,12 @@ struct ModelsScreen: View {
             )
         } else {
             ModelsCard(
-                symbol: .logo(.cleanup),
+                symbol: .logo(PrivateAIProviderFeature.shared.isFluidIntelligence ? .cleanup : .appleIntelligence),
                 title: "Cleanup model",
-                detail: "Not in this build",
-                status: "Fluid Intelligence isn’t included here.",
+                detail: PrivateAIProviderFeature.shared.isFluidIntelligence ? "Not in this build" : "Unavailable",
+                status: PrivateAIProviderFeature.shared.isFluidIntelligence
+                    ? "Fluid Intelligence isn’t included here."
+                    : "Needs a Mac with Apple silicon.",
                 actionTitle: nil,
                 info: Self.cleanupInfo
             ) {}
@@ -252,7 +258,11 @@ struct ModelsScreen: View {
             said: "um so send it tuesday, no, make that wednesday",
             result: "Send it Wednesday."
         ),
-        lines: ["Fluid Intelligence, our own models made for dictation. Private, on your Mac."]
+        lines: [
+            PrivateAIProviderFeature.shared.isFluidIntelligence
+                ? "Fluid Intelligence, our own models made for dictation. Private, on your Mac."
+                : "Use Apple Intelligence, or download an open model. Private, on your Mac.",
+        ]
     )
 
     private var settingsCards: some View {

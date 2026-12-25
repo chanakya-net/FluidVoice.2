@@ -610,7 +610,6 @@ struct SettingsView: View {
                 // Experimental: features still being tried out.
                 VStack(alignment: .leading, spacing: FluidSettingsLayout.groupSpacing) {
                     FluidSettingsGroup {
-                        self.returnToStartingFieldToggle
                         DictionaryMatcherExperimentSettings()
                             .disabled(self.asr.isRunningOrStarting)
                             .settingsSearchTarget(.dictionaryMatcherExperiments)
@@ -627,7 +626,9 @@ struct SettingsView: View {
                         self.overlayClosingAnimationSetting
                         self.switchRow(
                             title: "Show Performance in History",
-                            description: "Display transcription time, cleanup time, and Fluid Intelligence speed.",
+                            description: PrivateAIProviderFeature.shared.isFluidIntelligence
+                                ? "Display transcription time, cleanup time, and Fluid Intelligence speed."
+                                : "Display transcription time and cleanup time.",
                             isOn: Binding(
                                 get: { SettingsStore.shared.showHistoryPerformanceMetrics },
                                 set: { SettingsStore.shared.showHistoryPerformanceMetrics = $0 }
@@ -636,7 +637,7 @@ struct SettingsView: View {
                         .settingsSearchTarget(.historyPerformance)
                     }
 
-                    if PrivateAIProviderFeature.shared.isAvailable {
+                    if PrivateAIProviderFeature.offersFluidIntelligence {
                         FluidSettingsGroup(title: "Fluid Intelligence") {
                             DictationScreenContextSettings(settings: self.settings, isBusy: self.asr.isRunningOrStarting)
                         }
@@ -1924,8 +1925,8 @@ private extension SettingsView {
     var returnToStartingFieldToggle: some View {
         self.switchRow(
             title: "Return to Starting Field",
-            description: "Paste dictation into the field where you started recording, even if you switch apps.",
-            footnote: "Off by default. When off, dictation follows your current cursor. Applies to dictation only.",
+            description: "Paste dictation into the field where you started recording, even if you switch apps. In Rex and Ghostty, it also returns to the same pane.",
+            footnote: "When off, dictation follows your current cursor. Applies to dictation only.",
             isOn: Binding(
                 get: { SettingsStore.shared.returnDictationToStartingField },
                 set: { SettingsStore.shared.returnDictationToStartingField = $0 }
@@ -2207,6 +2208,8 @@ private extension SettingsView {
                 .frame(minWidth: 170, alignment: .trailing)
             }
             .settingsSearchTarget(.textInsertionMode)
+
+            self.returnToStartingFieldToggle
 
             self.switchRow(
                 title: "Copy to Clipboard",
