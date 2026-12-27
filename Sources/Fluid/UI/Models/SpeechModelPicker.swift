@@ -22,6 +22,7 @@ struct SpeechModelPicker<Back: View>: View {
     @ObservedObject var viewModel: VoiceEngineSettingsViewModel
     @ObservedObject var settings: SettingsStore
     let memoryBytes: UInt64?
+    let preview: SettingsStore.SpeechModel?
     @ViewBuilder let back: () -> Back
     @State private var content: SpeechModelPickerContent?
     @State private var selectedModel: SettingsStore.SpeechModel
@@ -31,12 +32,13 @@ struct SpeechModelPicker<Back: View>: View {
     @State private var removalTarget: SettingsStore.SpeechModel?
     @State private var sort = ModelPickerSort.suggested
 
-    init(viewModel: VoiceEngineSettingsViewModel, settings: SettingsStore, memoryBytes: UInt64?, @ViewBuilder back: @escaping () -> Back) {
+    init(viewModel: VoiceEngineSettingsViewModel, settings: SettingsStore, memoryBytes: UInt64?, preview: SettingsStore.SpeechModel? = nil, @ViewBuilder back: @escaping () -> Back) {
         self.viewModel = viewModel
         self.settings = settings
         self.memoryBytes = memoryBytes
         self.back = back
-        self._selectedModel = State(initialValue: settings.selectedSpeechModel)
+        self.preview = preview
+        self._selectedModel = State(initialValue: preview ?? settings.selectedSpeechModel)
     }
 
     private var language: VoiceEngineLanguageRoute.LanguageBinding {
@@ -54,8 +56,8 @@ struct SpeechModelPicker<Back: View>: View {
                 id: model.id,
                 name: model.humanReadableName,
                 logo: .speech(model),
-                firstValue: Int((model.speedPercent * 100).rounded()),
-                secondValue: Int((model.accuracyPercent * 100).rounded()),
+                firstValue: model.hasPerformanceRatings ? Int((model.speedPercent * 100).rounded()) : nil,
+                secondValue: model.hasPerformanceRatings ? Int((model.accuracyPercent * 100).rounded()) : nil,
                 badges: model.isNew ? ["New"] : [],
                 isInUse: model == self.settings.selectedSpeechModel && self.viewModel.isSpeechModelInstalled(model),
                 tag: model == self.content?.recommended ? .recommended : nil
@@ -109,7 +111,10 @@ struct SpeechModelPicker<Back: View>: View {
         } message: { model in
             Text("This removes the files for \(model.humanReadableName) from this Mac.")
         }
-        .onAppear { self.viewModel.refreshCatalog() }
+        .onAppear {
+            if self.preview != nil { self.viewModel.providerFilter = .all }
+            self.viewModel.refreshCatalog()
+        }
         .task(id: self.memoryBytes) {
             let active = self.settings.selectedSpeechModel
             let language = VoiceEngineLanguageCatalog.boundLanguageID(settings: self.settings) ?? self.settings.onboardingSelectedLanguageID
@@ -140,7 +145,12 @@ struct SpeechModelPicker<Back: View>: View {
                 ModelPickerLanguagesRow(yourLanguage: first.displayName, supportsYourLanguage: true, otherLanguages: supported.dropFirst().map(\.displayName).sorted())
             }
         } else if self.language != .automatic {
-            let options = self.choices[model] ?? []
+            let options = (self.choices[model] ?? []).map { option in
+                if case let .indic(language, _) = option, case let .indic(_, script) = self.language {
+                    return VoiceEngineLanguageRoute.LanguageBinding.indic(language, script)
+                }
+                return option
+            }
             FluidFactRow(label: "Dictation language") {
                 FluidDropdownPicker("Dictation language", selectedTitle: self.language.title, selection: Binding(
                     get: { self.language },
@@ -163,6 +173,18 @@ struct SpeechModelPicker<Back: View>: View {
             summary: isRecommended ? self.recommendationReason : model.cardDescription
         )
         self.languageRow(model)
+        if case let .indic(language, script) = self.language {
+            FluidFactRow(label: "Writing style") {
+                FluidDropdownPicker("Writing style", selectedTitle: script.title, selection: Binding(
+                    get: { script },
+                    set: { self.drafts[model] = .indic(language, $0) }
+                )) {
+                    ForEach(IndicScript.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .fluidDropdownStyle()
+                .disabled(self.viewModel.areSpeechModelActionsBlocked)
+            }
+        }
         FluidFactRow(label: "Words while you talk", value: model.supportsStreaming ? "Yes" : "No, they appear when you stop")
         if let metal = self.viewModel.availableFastMode(for: model) {
             let downloaded = self.viewModel.installations.value.result.fastModeInstalledIDs.contains(model.id)

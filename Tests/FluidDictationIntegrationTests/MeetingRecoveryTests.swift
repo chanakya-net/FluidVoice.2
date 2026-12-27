@@ -71,6 +71,106 @@ final class MeetingRecoveryTests: XCTestCase {
         XCTAssertFalse(coordinator.hasPendingStart)
     }
 
+    func testPauseAppliesOnlyWhileRecordingAndDoesNotCarryIntoTheNextMeeting() async throws {
+        let dir = self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let capture = StubCaptureController()
+        capture.startResult = MeetingCaptureStartResult(
+            tracks: [self.makeMicrophoneTrack(chunks: [])], firstPresentationTime: nil
+        )
+        let recordedTrack = self.makeMicrophoneTrack(chunks: [self.makeFinalizedChunk()])
+        let coordinator = MeetingSessionCoordinator(
+            store: MeetingSessionStore(rootDirectory: dir),
+            capture: capture,
+            processing: StubProcessingController(),
+            audioArbiter: StubArbiter()
+        )
+        coordinator.setPaused(true)
+        XCTAssertFalse(coordinator.isPaused)
+
+        _ = try await coordinator.startRecording(configuration: self.makeConfiguration())
+        coordinator.setPaused(true)
+        XCTAssertTrue(coordinator.isPaused)
+        XCTAssertTrue(coordinator.isRecording)
+        coordinator.setPaused(false)
+        XCTAssertFalse(coordinator.isPaused)
+        coordinator.setPaused(true)
+        XCTAssertEqual(capture.pauseChanges, [true, false, true])
+
+        capture.stopResult = MeetingCaptureStopResult(tracks: [recordedTrack], stoppedAt: Date())
+        _ = try await coordinator.stopAndTranscribe()
+        XCTAssertFalse(coordinator.isPaused)
+        for _ in 0..<200 where !coordinator.isQuiescent {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        _ = try await coordinator.startRecording(configuration: self.makeConfiguration())
+        XCTAssertFalse(coordinator.isPaused)
+        capture.stopResult = MeetingCaptureStopResult(tracks: [recordedTrack], stoppedAt: Date())
+        _ = try await coordinator.stopAndTranscribe()
+    }
+
+    func testCaptionsKeepTheirSizeAndThePillFollowsThemWhenClosedAndReopened() async throws {
+        let dir = self.makeTempDirectory()
+        let settings = SettingsStore.shared
+        let pill = MeetingRecordingPillController.shared
+        let captions = MeetingFloatingCaptionsController.shared
+        let savedFrameKey = "NSWindow Frame MeetingFloatingCaptions"
+        let original = (settings.fluidMeetEnabled, settings.meetingOverlayPreference, UserDefaults.standard.object(forKey: savedFrameKey))
+        defer {
+            pill.deactivate()
+            settings.fluidMeetEnabled = original.0
+            settings.meetingOverlayPreference = original.1
+            UserDefaults.standard.set(original.2, forKey: savedFrameKey)
+            try? FileManager.default.removeItem(at: dir)
+        }
+        pill.deactivate()
+        settings.fluidMeetEnabled = true
+        settings.meetingOverlayPreference = .pill
+        let capture = StubCaptureController()
+        capture.startResult = MeetingCaptureStartResult(
+            tracks: [self.makeMicrophoneTrack(chunks: [])], firstPresentationTime: nil
+        )
+        let coordinator = MeetingSessionCoordinator(
+            store: MeetingSessionStore(rootDirectory: dir),
+            capture: capture,
+            processing: StubProcessingController(),
+            audioArbiter: StubArbiter()
+        )
+        func waitUntil(_ condition: () -> Bool) async throws {
+            for _ in 0..<300 where !condition() {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertTrue(condition())
+        }
+        pill.activate(coordinator: coordinator)
+        _ = try await coordinator.startRecording(configuration: self.makeConfiguration())
+        try await waitUntil { pill.currentOverlayFrame != nil }
+        let home = try XCTUnwrap(pill.currentOverlayFrame)
+
+        pill.expand()
+        try await waitUntil { captions.isSettled }
+        let window = try XCTUnwrap(NSApp.windows.first { $0.isVisible && $0.frame == captions.visibleFrame })
+        XCTAssertEqual(window.frame.midX, home.midX, accuracy: 1)
+        let resized = NSRect(x: window.frame.midX - 260 - 100, y: window.frame.minY + 40, width: 520, height: 400)
+        window.setFrame(resized, display: false)
+
+        pill.collapse()
+        try await waitUntil { pill.currentOverlayFrame != nil }
+        XCTAssertNil(captions.visibleFrame)
+        let moved = try XCTUnwrap(pill.currentOverlayFrame)
+        XCTAssertEqual(moved.midX, home.midX - 100, accuracy: 1)
+        XCTAssertEqual(moved.minY, home.minY + 40, accuracy: 1)
+
+        // Reopening mid-close must win over the close.
+        pill.expand()
+        try await waitUntil { captions.isSettled }
+        pill.collapse()
+        pill.expand()
+        try await waitUntil { captions.isSettled }
+        XCTAssertEqual(captions.visibleFrame?.size, resized.size)
+        XCTAssertNil(pill.currentOverlayFrame)
+    }
+
     func testUnexpectedStopPublishesQuiescenceAfterDelayedAudioHandback() async throws {
         let dir = self.makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -789,7 +889,7 @@ final class MeetingRecoveryTests: XCTestCase {
         XCTAssertEqual(draft.title, original.title)
     }
 
-    func testNotesCanvasStatesRenderWithoutInvokingActions() throws {
+    func testNotesCanvasStatesRenderWithoutInvokingActions() {
         let preferences = MeetingUIPreferences()
         var session = self.makeCorrectionSession(state: .completed).session
         session.title = "Design review"
@@ -797,23 +897,21 @@ final class MeetingRecoveryTests: XCTestCase {
         let live = MeetingLiveTranscriptSnapshot.empty.inserting(MeetingLiveUtterance(
             id: UUID(), speaker: .you, text: "Let's keep the important controls within reach.", start: 0, end: 4
         ))
-        let states: [(String, MeetingTranscriptionCanvasState)] = [
-            ("setup", .setup(isStarting: false, recentSession: nil)),
-            ("starting", .setup(isStarting: true, recentSession: nil)),
-            ("recording", .recording(session: session, trackHealth: [:], liveTranscript: live)),
-            ("stopping", .stopping(session: session, trackHealth: [:], liveTranscript: live)),
-            ("processing", .processing(session: session, stage: .identifyingSpeakers)),
-            ("result", .result(session)),
-            ("recovery", .failed(session: session, message: "Transcription could not finish. Try again.")),
-            ("failure", .failed(session: nil, message: "Choose an available microphone.")),
+        let states: [MeetingTranscriptionCanvasState] = [
+            .setup(isStarting: false, recentSession: nil),
+            .setup(isStarting: true, recentSession: nil),
+            .recording(session: session, trackHealth: [:], liveTranscript: live),
+            .stopping(session: session, trackHealth: [:], liveTranscript: live),
+            .processing(session: session, stage: .identifyingSpeakers),
+            .result(session),
+            .failed(session: session, message: "Transcription could not finish. Try again."),
+            .failed(session: nil, message: "Choose an available microphone."),
         ]
         var actionCount = 0
         let action = { actionCount += 1 }
-        let output = URL(fileURLWithPath: "/tmp/fluid-notes-ui-review", isDirectory: true)
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         for scheme in [ColorScheme.dark, .light] {
             for width in [CGFloat(520), 1000] {
-                for (name, state) in states {
+                for state in states {
                     let canvas = MeetingTranscriptionCanvas(
                         setupDraft: .constant(MeetingTranscriptionSetupDraft()),
                         state: state,
@@ -827,7 +925,7 @@ final class MeetingRecoveryTests: XCTestCase {
                         onRetrySession: { _ in action() },
                         onRevealAudio: { _ in action() },
                         onRecordAgain: { _ in action() },
-                        onCopyTranscript: { _, _ in action() },
+                        onCopyTranscript: { _, _ in action(); return true },
                         onExportTranscript: { _, _, _ in action() },
                         onReassignSegment: { _, _, _ in action() },
                         onNameUnknownSegment: { _, _, _ in action() },
@@ -843,7 +941,6 @@ final class MeetingRecoveryTests: XCTestCase {
                     .frame(width: width, height: 680)
                     .appTheme(.adaptive(accent: FluidBrandColors.blue, colorScheme: scheme))
                     .environment(\.colorScheme, scheme)
-                    // AppKit-backed ScrollViews are not captured by SwiftUI ImageRenderer.
                     let host = NSHostingView(rootView: canvas)
                     let window = NSWindow(
                         contentRect: NSRect(x: 0, y: 0, width: width, height: 680),
@@ -851,13 +948,11 @@ final class MeetingRecoveryTests: XCTestCase {
                         backing: .buffered,
                         defer: false
                     )
+                    window.isReleasedWhenClosed = false
+                    defer { window.close() }
                     window.contentView = host
                     host.layoutSubtreeIfNeeded()
                     host.displayIfNeeded()
-                    let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds), "\(name) must render")
-                    host.cacheDisplay(in: host.bounds, to: bitmap)
-                    let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-                    try png.write(to: output.appendingPathComponent("\(name)-\(scheme)-\(Int(width)).png"))
                 }
             }
         }
@@ -1283,7 +1378,7 @@ final class MeetingRecoveryTests: XCTestCase {
             onRetrySession: { _ in actions.record() },
             onRevealAudio: { _ in actions.record() },
             onRecordAgain: { _ in actions.record() },
-            onCopyTranscript: { _, _ in actions.record() },
+            onCopyTranscript: { _, _ in actions.record(); return true },
             onExportTranscript: { _, _, _ in actions.record() },
             onReassignSegment: { _, _, _ in actions.record() },
             onNameUnknownSegment: { _, _, _ in actions.record() },
@@ -1440,10 +1535,6 @@ final class MeetingRecoveryTests: XCTestCase {
         host.displayIfNeeded()
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds), "\(name) must render")
         host.cacheDisplay(in: host.bounds, to: bitmap)
-        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
-        let output = URL(fileURLWithPath: "/tmp/meet-assist-ui-review", isDirectory: true)
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        try png.write(to: output.appendingPathComponent("\(name)-\(scheme)-\(Int(width)).png"))
         return bitmap
     }
 
@@ -6571,6 +6662,7 @@ private final class StubCaptureController: MeetingCaptureControlling, @unchecked
     var onStop: (@Sendable () async -> Void)?
     var preflightError: Error?
     var onPreflight: (@Sendable () async -> Void)?
+    private(set) var pauseChanges: [Bool] = []
     private(set) var preflightCount = 0
     private(set) var startCount = 0
     private(set) var stopCount = 0
@@ -6579,6 +6671,10 @@ private final class StubCaptureController: MeetingCaptureControlling, @unchecked
 
     func emit(_ event: MeetingCaptureEvent) {
         self.eventHandler?(event)
+    }
+
+    func setPaused(_ paused: Bool) {
+        self.pauseChanges.append(paused)
     }
 
     func preflightPermissions() async throws {
