@@ -1,8 +1,8 @@
 import AppKit
 import ApplicationServices
 
-/// Requests Electron's documented accessibility support before a dictation
-/// captures its destination. Never changes focus, reads text or sends input.
+/// Asks Electron apps and Chromium browsers for accessibility support before a dictation
+/// captures its destination; until then they report no focused field. Never changes focus, reads text or sends input.
 @MainActor
 final class DictationAccessibilityPreparation {
     static let shared = DictationAccessibilityPreparation()
@@ -35,8 +35,21 @@ final class DictationAccessibilityPreparation {
                 pid: pid, launchedAt: launchedAt, bundleURL: bundleURL
             )
             let result = await self.worker.prepare(request)
-            guard !Task.isCancelled, result == .enabled else { return }
-            DebugLogger.shared.info("FOCUS_ACCESSIBILITY enabled pid=\(request.pid)", source: "DictationAccessibilityPreparation")
+            guard !Task.isCancelled else { return }
+            switch result {
+            case .enabled:
+                DebugLogger.shared.info("FOCUS_ACCESSIBILITY enabled pid=\(request.pid)", source: "DictationAccessibilityPreparation")
+            case let .failed(code):
+                // Browsers answer "not implemented" even when they comply, so only what they report afterwards counts.
+                let role = await self.worker.focusedRole(pid: request.pid)
+                guard !Task.isCancelled else { return }
+                DebugLogger.shared.info(
+                    "FOCUS_ACCESSIBILITY requested pid=\(request.pid) error=\(code) focusedRole=\(role ?? "none")",
+                    source: "DictationAccessibilityPreparation"
+                )
+            case .unsupported, .untrusted, .stale, .cancelled:
+                break
+            }
         }
     }
 }
@@ -64,15 +77,16 @@ actor DictationAccessibilityPreparationWorker {
         capacity: Int = 64,
         isTrusted: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() },
         supportsPreparation: @escaping @Sendable (Request) -> Bool = { request in
-            DictationAccessibilityPreparationWorker.isElectronApp(bundleURL: request.bundleURL)
+            DictationAccessibilityPreparationWorker.accessibilityAttribute(bundleURL: request.bundleURL) != nil
         },
         enable: @escaping @Sendable (Request) -> Outcome = { request in
             guard let app = NSRunningApplication(processIdentifier: request.pid),
                   !app.isTerminated, app.bundleURL == request.bundleURL, app.launchDate == request.launchedAt
             else { return .stale }
+            guard let attribute = DictationAccessibilityPreparationWorker.accessibilityAttribute(bundleURL: request.bundleURL) else { return .unsupported }
             let element = AXUIElementCreateApplication(request.pid)
             AXUIElementSetMessagingTimeout(element, 0.15)
-            let result = AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            let result = AXUIElementSetAttributeValue(element, attribute as CFString, kCFBooleanTrue)
             return result == .success ? .enabled : .failed(result.rawValue)
         }
     ) {
@@ -84,6 +98,23 @@ actor DictationAccessibilityPreparationWorker {
 
     nonisolated static func isElectronApp(bundleURL: URL) -> Bool {
         FileManager.default.fileExists(atPath: bundleURL.appendingPathComponent("Contents/Frameworks/Electron Framework.framework").path)
+    }
+
+    /// Browsers ignore Electron's own attribute and answer only to the one VoiceOver sets.
+    nonisolated static func accessibilityAttribute(bundleURL: URL) -> String? {
+        if self.isElectronApp(bundleURL: bundleURL) { return "AXManualAccessibility" }
+        return self.isChromiumBrowser(bundleURL: bundleURL) ? "AXEnhancedUserInterface" : nil
+    }
+
+    /// Chrome, Brave, Edge, Arc and others each name the framework after themselves, but keep Chromium's crash handler in it.
+    nonisolated static func isChromiumBrowser(bundleURL: URL) -> Bool {
+        let frameworks = bundleURL.appendingPathComponent("Contents/Frameworks")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: frameworks.path)) ?? []
+        return names.contains { name in
+            name.hasSuffix(" Framework.framework") && FileManager.default.fileExists(
+                atPath: frameworks.appendingPathComponent(name).appendingPathComponent("Versions/Current/Helpers/chrome_crashpad_handler").path
+            )
+        }
     }
 
     /// macOS can report -1 for a running app, seen with Discord. Its real process is then
@@ -109,6 +140,24 @@ actor DictationAccessibilityPreparationWorker {
             guard pid > 0, proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
             return (pid, String(cString: buffer))
         }
+    }
+
+    /// Role of the element the app reports as focused, waiting briefly while its accessibility tree is built.
+    nonisolated func focusedRole(pid: pid_t) async -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        for _ in 0..<10 {
+            var focused: CFTypeRef?
+            if AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+               let focused, CFGetTypeID(focused) == AXUIElementGetTypeID()
+            {
+                var role: CFTypeRef?
+                AXUIElementCopyAttributeValue(unsafeBitCast(focused, to: AXUIElement.self), kAXRoleAttribute as CFString, &role)
+                return role as? String ?? "unknown"
+            }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return nil }
+        }
+        return nil
     }
 
     func prepare(_ request: Request) -> Outcome {

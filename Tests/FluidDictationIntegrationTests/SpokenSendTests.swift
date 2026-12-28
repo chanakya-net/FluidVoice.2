@@ -716,6 +716,42 @@ final class SpokenSendTests: XCTestCase {
         XCTAssertNil(unknown)
     }
 
+    func testBlockedSendNamesTheFirstFailedCheck() {
+        func delivery(target: pid_t? = 42, required: pid_t? = 42, secure: Bool = false, released: Bool = true, focused: Bool = true) -> String? {
+            TypingService.sendBlockReason(
+                preferredTargetPID: target,
+                requiredTargetPID: required,
+                isSecureTextField: secure,
+                modifiersReleased: released,
+                exactFocusIsActive: focused
+            )
+        }
+        XCTAssertNil(delivery())
+        XCTAssertEqual(delivery(target: nil), "no_target_app")
+        XCTAssertEqual(delivery(required: 43), "different_app")
+        XCTAssertEqual(delivery(secure: true), "secure_field")
+        XCTAssertEqual(delivery(released: false), "modifier_key_held")
+        XCTAssertEqual(delivery(focused: false), "field_not_focused")
+
+        func request(failed: Bool = false, content: Bool = true, field: Bool = true, matches: Bool = true, ready: Bool = true, blocked: Bool = false) -> String? {
+            DictationAutoSendPolicy.blockReason(
+                cleanupFailed: failed,
+                hasContent: content,
+                hasStartingField: field,
+                targetMatchesStartingField: matches,
+                startingFieldReady: ready,
+                isBlockedApp: blocked
+            )
+        }
+        XCTAssertNil(request())
+        XCTAssertEqual(request(failed: true), "cleanup_failed")
+        XCTAssertEqual(request(content: false), "no_text")
+        XCTAssertEqual(request(field: false, matches: false), "app_reports_no_text_field")
+        XCTAssertEqual(request(matches: false), "different_app")
+        XCTAssertEqual(request(ready: false), "field_not_focused")
+        XCTAssertEqual(request(blocked: true), "app_not_allowed")
+    }
+
     func testPostInsertionActionRequiresExactNonSecureFocus() {
         XCTAssertTrue(
             TypingService.canDispatchPostInsertionAction(

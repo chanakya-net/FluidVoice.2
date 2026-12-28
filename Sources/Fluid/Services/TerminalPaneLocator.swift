@@ -2,7 +2,7 @@ import Foundation
 
 /// One pane of a terminal app that shows several in a window, remembered so dictation can return to it.
 nonisolated enum TerminalPane: Equatable, Sendable {
-    case rex(tool: URL, sessionID: String, blockID: String)
+    case rex(tool: URL, pid: pid_t, sessionID: String, blockID: String)
     case ghostty(terminalID: String)
 }
 
@@ -28,6 +28,7 @@ nonisolated enum TerminalPaneLocator {
     private static let permissionTimeout: TimeInterval = 30
 
     private static let ghosttyLookups = StalledCommandGuard(limit: .seconds(Self.commandTimeout))
+    private static let rexLookups = StalledCommandGuard(limit: .seconds(Self.commandTimeout))
 
     static func supports(bundleID: String?) -> Bool {
         bundleID == self.rexBundleID || bundleID == self.ghosttyBundleID
@@ -39,11 +40,13 @@ nonisolated enum TerminalPaneLocator {
         case self.rexBundleID:
             guard let bundleURL else { return nil }
             let tool = bundleURL.appendingPathComponent("Contents/Helpers/Rex Server.rex/Contents/MacOS/rex")
-            guard let clients = await run(tool.path, self.rexArguments(["client.list"]), self.commandTimeout),
-                  let sessionID = self.rexSessionID(clients: clients, pid: pid),
+            // Several sessions need AppleScript, whose first use can wait on a macOS prompt.
+            guard let ticket = self.rexLookups.begin() else { return nil }
+            defer { self.rexLookups.end(ticket) }
+            guard let sessionID = await self.rexShownSession(tool: tool, pid: pid, scriptTimeout: self.permissionTimeout, run: run),
                   let blockID = await self.rexFocusedBlock(tool: tool, sessionID: sessionID, run: run)
             else { return nil }
-            return .rex(tool: tool, sessionID: sessionID, blockID: blockID)
+            return .rex(tool: tool, pid: pid, sessionID: sessionID, blockID: blockID)
         case self.ghosttyBundleID:
             // The first use can wait on a macOS prompt. Recordings made meanwhile must not pile up behind it.
             guard let ticket = self.ghosttyLookups.begin() else { return nil }
@@ -56,7 +59,9 @@ nonisolated enum TerminalPaneLocator {
 
     static func isFocused(_ pane: TerminalPane, run: Runner = Self.runProcess) async -> Bool {
         switch pane {
-        case let .rex(tool, sessionID, blockID):
+        case let .rex(tool, pid, sessionID, blockID):
+            // Every session has a focused pane, so the session itself has to be the one on screen.
+            guard await self.rexShownSession(tool: tool, pid: pid, scriptTimeout: self.commandTimeout, run: run) == sessionID else { return false }
             return await self.rexFocusedBlock(tool: tool, sessionID: sessionID, run: run) == blockID
         case let .ghostty(terminalID):
             return await self.ghosttyFocusedTerminal(timeout: self.commandTimeout, run: run) == terminalID
@@ -66,10 +71,14 @@ nonisolated enum TerminalPaneLocator {
     /// False when the pane is gone or the terminal refused.
     static func focus(_ pane: TerminalPane, run: Runner = Self.runProcess) async -> Bool {
         switch pane {
-        case let .rex(tool, sessionID, blockID):
+        case let .rex(tool, pid, sessionID, blockID):
             guard let body = try? JSONEncoder().encode(["session_id": sessionID, "block_id": blockID]),
-                  let json = String(bytes: body, encoding: .utf8)
+                  let json = String(bytes: body, encoding: .utf8),
+                  let shown = await self.rexShownSession(tool: tool, pid: pid, scriptTimeout: self.commandTimeout, run: run)
             else { return false }
+            if shown != sessionID {
+                guard await self.showRexSession(sessionID, run: run) else { return false }
+            }
             return await run(tool.path, self.rexArguments(["-s", sessionID, "session.focus_block", json]), self.commandTimeout) != nil
         case let .ghostty(terminalID):
             // The ID is passed as an argument, never spliced into the script.
@@ -109,13 +118,42 @@ nonisolated enum TerminalPaneLocator {
         let windows: [Window]?
     }
 
-    /// The session shown by the Rex app with this PID. Several open sessions are ambiguous, so they give nil.
-    static func rexSessionID(clients data: Data, pid: pid_t) -> String? {
-        guard let decoded = try? JSONDecoder().decode(RexClients.self, from: data) else { return nil }
-        let sessions = Set(decoded.clients
+    /// Every session open in the Rex app with this PID.
+    static func rexSessionIDs(clients data: Data, pid: pid_t) -> Set<String> {
+        guard let decoded = try? JSONDecoder().decode(RexClients.self, from: data) else { return [] }
+        return Set(decoded.clients
             .filter { $0.info?.kind == "app" && $0.principal?.pid == pid }
             .flatMap { $0.session_ids ?? [] })
-        return sessions.count == 1 ? sessions.first : nil
+    }
+
+    /// Rex's AppleScript names a session "host/session:id". Remote sessions are not among the
+    /// open ones on this Mac, so they give nil.
+    static func rexCurrentSessionID(script data: Data, open sessions: Set<String>) -> String? {
+        guard let output = String(bytes: data, encoding: .utf8),
+              let id = output.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "/").last.map(String.init),
+              sessions.contains(id)
+        else { return nil }
+        return id
+    }
+
+    /// The session on screen. A single one needs no question; among several, only Rex's AppleScript knows.
+    private static func rexShownSession(tool: URL, pid: pid_t, scriptTimeout: TimeInterval, run: Runner) async -> String? {
+        guard let clients = await run(tool.path, self.rexArguments(["client.list"]), self.commandTimeout) else { return nil }
+        let sessions = self.rexSessionIDs(clients: clients, pid: pid)
+        guard sessions.count > 1 else { return sessions.first }
+        let script = "tell application id \"\(self.rexBundleID)\" to get id of current session"
+        return await run("/usr/bin/osascript", ["-e", script], scriptTimeout)
+            .flatMap { self.rexCurrentSessionID(script: $0, open: sessions) }
+    }
+
+    private static func showRexSession(_ sessionID: String, run: Runner) async -> Bool {
+        // The ID is passed as an argument, never spliced into the script.
+        let script = """
+        on run argv
+            tell application id "\(self.rexBundleID)" to show (first session whose id ends with ("/" & item 1 of argv))
+        end run
+        """
+        return await run("/usr/bin/osascript", ["-e", script, sessionID], self.commandTimeout) != nil
     }
 
     /// The focused pane of the tab in front.

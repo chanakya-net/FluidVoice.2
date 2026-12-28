@@ -123,12 +123,79 @@ final class ReturnToStartingFieldTests: XCTestCase {
 
     func testRexSessionComesFromTheAppWithTheMatchingPID() {
         let clients = Data(#"{"clients":[{"info":{"kind":"app"},"principal":{"pid":10},"session_ids":["session:a"]},{"principal":{"pid":10}},{"info":{"kind":"cli"},"principal":{"pid":11},"session_ids":["session:b"]}]}"#.utf8)
-        XCTAssertEqual(TerminalPaneLocator.rexSessionID(clients: clients, pid: 10), "session:a")
-        XCTAssertNil(TerminalPaneLocator.rexSessionID(clients: clients, pid: 11), "Command-line clients show no panes")
-        XCTAssertNil(TerminalPaneLocator.rexSessionID(clients: Data("nope".utf8), pid: 10))
+        XCTAssertEqual(TerminalPaneLocator.rexSessionIDs(clients: clients, pid: 10), ["session:a"])
+        XCTAssertEqual(TerminalPaneLocator.rexSessionIDs(clients: clients, pid: 11), [], "Command-line clients show no panes")
+        XCTAssertEqual(TerminalPaneLocator.rexSessionIDs(clients: Data("nope".utf8), pid: 10), [])
 
         let several = Data(#"{"clients":[{"info":{"kind":"app"},"principal":{"pid":10},"session_ids":["session:a","session:b"]}]}"#.utf8)
-        XCTAssertNil(TerminalPaneLocator.rexSessionID(clients: several, pid: 10), "Several sessions are ambiguous")
+        XCTAssertEqual(TerminalPaneLocator.rexSessionIDs(clients: several, pid: 10), ["session:a", "session:b"])
+    }
+
+    func testRexCurrentSessionMustBeOpenOnThisMac() {
+        let open: Set<String> = ["session:a", "session:b"]
+        XCTAssertEqual(TerminalPaneLocator.rexCurrentSessionID(script: Data("HOST/session:b\n".utf8), open: open), "session:b")
+        XCTAssertNil(TerminalPaneLocator.rexCurrentSessionID(script: Data("OTHER/session:remote\n".utf8), open: open))
+        XCTAssertNil(TerminalPaneLocator.rexCurrentSessionID(script: Data("missing value\n".utf8), open: open))
+        XCTAssertNil(TerminalPaneLocator.rexCurrentSessionID(script: Data(), open: open))
+    }
+
+    /// Rex with two sessions, each with its own focused pane, of which one is on screen.
+    private final class FakeRex: @unchecked Sendable {
+        private let lock = NSLock()
+        private var shown = "session:a"
+        private var focused = ["session:a": "block:a1", "session:b": "block:b1"]
+        private var scriptAllowed = true
+
+        func show(_ session: String) { self.lock.withLock { self.shown = session } }
+        func denyScripts() { self.lock.withLock { self.scriptAllowed = false } }
+
+        func run(_ executable: String, _ arguments: [String]) -> Data? {
+            self.lock.withLock {
+                if executable == "/usr/bin/osascript" {
+                    guard self.scriptAllowed, let last = arguments.last else { return nil }
+                    if last.contains("current session") { return Data("HOST/\(self.shown)\n".utf8) }
+                    guard self.focused[last] != nil else { return nil }
+                    self.shown = last
+                    return Data()
+                }
+                if arguments.contains("client.list") {
+                    return Data(#"{"clients":[{"info":{"kind":"app"},"principal":{"pid":10},"session_ids":["session:a","session:b"]}]}"#.utf8)
+                }
+                guard let index = arguments.firstIndex(of: "-s"), let block = self.focused[arguments[index + 1]] else { return nil }
+                if arguments.contains("session.view") {
+                    return Data(#"{"active_window_id":"w","windows":[{"window_id":"w","focused_block_id":"\#(block)"}]}"#.utf8)
+                }
+                return Data("{}".utf8)
+            }
+        }
+    }
+
+    func testRexPaneIsFoundAmongSeveralSessions() async {
+        let rex = FakeRex()
+        let run: TerminalPaneLocator.Runner = { executable, arguments, _ in rex.run(executable, arguments) }
+        rex.show("session:b")
+        let found = await TerminalPaneLocator.focusedPane(
+            bundleID: TerminalPaneLocator.rexBundleID, pid: 10, bundleURL: URL(fileURLWithPath: "/Applications/Rex.app"), run: run
+        )
+        let pane = TerminalPane.rex(tool: self.tool, pid: 10, sessionID: "session:b", blockID: "block:b1")
+        XCTAssertEqual(found, pane)
+        let shown = await TerminalPaneLocator.isFocused(pane, run: run)
+        XCTAssertTrue(shown)
+
+        rex.show("session:a")
+        let hidden = await TerminalPaneLocator.isFocused(pane, run: run)
+        XCTAssertFalse(hidden, "The pane has focus in its session, but another session is on screen")
+        let returned = await TerminalPaneLocator.focus(pane, run: run)
+        let confirmed = await TerminalPaneLocator.isFocused(pane, run: run)
+        XCTAssertTrue(returned && confirmed)
+
+        rex.denyScripts()
+        let denied = await TerminalPaneLocator.focusedPane(
+            bundleID: TerminalPaneLocator.rexBundleID, pid: 10, bundleURL: URL(fileURLWithPath: "/Applications/Rex.app"), run: run
+        )
+        XCTAssertNil(denied, "Without Automation permission the session stays unknown")
+        let unconfirmed = await TerminalPaneLocator.isFocused(pane, run: run)
+        XCTAssertFalse(unconfirmed)
     }
 
     func testRexPaneComesFromTheActiveTab() {
@@ -150,12 +217,12 @@ final class ReturnToStartingFieldTests: XCTestCase {
         let pane = await TerminalPaneLocator.focusedPane(
             bundleID: TerminalPaneLocator.rexBundleID, pid: 10, bundleURL: URL(fileURLWithPath: "/Applications/Rex.app"), run: run
         )
-        XCTAssertEqual(pane, .rex(tool: tool, sessionID: "session:a", blockID: "block:2"))
+        XCTAssertEqual(pane, .rex(tool: tool, pid: 10, sessionID: "session:a", blockID: "block:2"))
 
-        let closed = TerminalPane.rex(tool: tool, sessionID: "session:a", blockID: "block:9")
+        let closed = TerminalPane.rex(tool: tool, pid: 10, sessionID: "session:a", blockID: "block:9")
         let results = await [
-            TerminalPaneLocator.isFocused(.rex(tool: tool, sessionID: "session:a", blockID: "block:2"), run: run),
-            TerminalPaneLocator.focus(.rex(tool: tool, sessionID: "session:a", blockID: "block:2"), run: run),
+            TerminalPaneLocator.isFocused(.rex(tool: tool, pid: 10, sessionID: "session:a", blockID: "block:2"), run: run),
+            TerminalPaneLocator.focus(.rex(tool: tool, pid: 10, sessionID: "session:a", blockID: "block:2"), run: run),
             TerminalPaneLocator.isFocused(closed, run: run),
             TerminalPaneLocator.focus(closed, run: run),
         ]

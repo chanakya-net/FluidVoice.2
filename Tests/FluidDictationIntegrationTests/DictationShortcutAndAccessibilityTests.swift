@@ -138,6 +138,23 @@ final class DictationShortcutAndAccessibilityTests: XCTestCase {
         .init(pid: pid, launchedAt: launchedAt, bundleURL: URL(fileURLWithPath: "/Applications/Fixture.app"))
     }
 
+    func testAccessibilityAttributeMatchesTheAppsEngine() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func app(_ name: String, containing path: String?) throws -> URL {
+            let bundle = root.appendingPathComponent(name)
+            let folder = bundle.appendingPathComponent("Contents/Frameworks").appendingPathComponent(path ?? "Sparkle.framework")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return bundle
+        }
+        let electron = try app("Electron.app", containing: "Electron Framework.framework/Versions/Current/Helpers/chrome_crashpad_handler")
+        let browser = try app("Browser.app", containing: "Some Browser Framework.framework/Versions/Current/Helpers/chrome_crashpad_handler")
+        let native = try app("Native.app", containing: nil)
+        XCTAssertEqual(DictationAccessibilityPreparationWorker.accessibilityAttribute(bundleURL: electron), "AXManualAccessibility")
+        XCTAssertEqual(DictationAccessibilityPreparationWorker.accessibilityAttribute(bundleURL: browser), "AXEnhancedUserInterface")
+        XCTAssertNil(DictationAccessibilityPreparationWorker.accessibilityAttribute(bundleURL: native))
+    }
+
     func testAccessibilityPreparationCachingEvictionRetryAndCoalescing() async {
         let probe = AccessibilityProbe()
         let worker = probe.worker()

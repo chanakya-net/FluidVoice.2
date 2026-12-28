@@ -20,9 +20,15 @@ final class TypingService {
         /// True without a pane to check; false when there is one and it cannot be confirmed.
         func isPaneFocused(run: TerminalPaneLocator.Runner = TerminalPaneLocator.runProcess) async -> Bool {
             switch await self.paneLookup?.status() ?? .notApplicable {
-            case let .pane(pane): return await TerminalPaneLocator.isFocused(pane, run: run)
-            case .notApplicable: return true
-            case .unknown: return false
+            case let .pane(pane):
+                let isFocused = await TerminalPaneLocator.isFocused(pane, run: run)
+                if !isFocused { TypingService.logSendBlocked("pane_not_confirmed") }
+                return isFocused
+            case .notApplicable:
+                return true
+            case .unknown:
+                TypingService.logSendBlocked("starting_pane_unknown")
+                return false
             }
         }
 
@@ -76,12 +82,32 @@ final class TypingService {
         modifiersReleased: Bool,
         exactFocusIsActive: Bool
     ) -> Bool {
-        guard let preferredTargetPID, preferredTargetPID > 0,
-              requiredTargetPID == preferredTargetPID
-        else {
-            return false
-        }
-        return !isSecureTextField && modifiersReleased && exactFocusIsActive
+        self.sendBlockReason(
+            preferredTargetPID: preferredTargetPID,
+            requiredTargetPID: requiredTargetPID,
+            isSecureTextField: isSecureTextField,
+            modifiersReleased: modifiersReleased,
+            exactFocusIsActive: exactFocusIsActive
+        ) == nil
+    }
+
+    /// The first check that stops the send key, named for the log; nil when it may be pressed.
+    nonisolated static func sendBlockReason(
+        preferredTargetPID: pid_t?,
+        requiredTargetPID: pid_t?,
+        isSecureTextField: Bool,
+        modifiersReleased: Bool,
+        exactFocusIsActive: Bool
+    ) -> String? {
+        guard let preferredTargetPID, preferredTargetPID > 0 else { return "no_target_app" }
+        if requiredTargetPID != preferredTargetPID { return "different_app" }
+        if isSecureTextField { return "secure_field" }
+        if !modifiersReleased { return "modifier_key_held" }
+        return exactFocusIsActive ? nil : "field_not_focused"
+    }
+
+    nonisolated static func logSendBlocked(_ reason: String) {
+        DebugLogger.shared.info("SEND_BLOCKED reason=\(reason)", source: "TypingService")
     }
 
     /// When the last key press that was not a FluidVoice shortcut reached another app (`systemUptime`).
@@ -1296,6 +1322,7 @@ final class TypingService {
                           exactFocusIsActive: Self.isExactFocusTargetActive(requiredFocusTarget)
                       )
                 else {
+                    Self.logSendBlocked("starting_field_not_ready_before_insert")
                     await PasteDeliveryCoordinator.shared.copyBackup(plan.plainText, enabled: preserveTranscriptOnClipboard, isOutputValid: isOutputValid)
                     completion?(.actionSuppressed)
                     return
@@ -1345,13 +1372,19 @@ final class TypingService {
             }
 
             let modifiersReleased = await self.waitForPhysicalModifiersToRelease(timeout: 2)
-            guard isOutputValid(), Self.canDispatchPostInsertionAction(
+            guard isOutputValid() else {
+                completion?(hasTextToInsert ? .insertedActionSuppressed : .actionSuppressed)
+                return
+            }
+            let blockReason = Self.sendBlockReason(
                 preferredTargetPID: preferredTargetPID,
                 requiredTargetPID: requiredFocusTarget.pid,
                 isSecureTextField: requiredFocusTarget.isSecureTextField,
                 modifiersReleased: modifiersReleased,
                 exactFocusIsActive: Self.isExactFocusTargetActive(requiredFocusTarget)
-            ), Self.userInputAllowsSend(since: rejectsSendAfterInputSince) else {
+            )
+            if let blockReason { Self.logSendBlocked(blockReason) }
+            guard blockReason == nil, Self.userInputAllowsSend(since: rejectsSendAfterInputSince) else {
                 completion?(hasTextToInsert ? .insertedActionSuppressed : .actionSuppressed)
                 return
             }

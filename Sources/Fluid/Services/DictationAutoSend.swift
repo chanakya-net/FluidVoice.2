@@ -41,4 +41,21 @@ enum DictationAutoSendPolicy {
     static func shouldSend(enabled: Bool, route: ContentView.DictationOutputRoute, cancelled: Bool, text: String) -> Bool {
         enabled && route == .normal && !cancelled && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
+
+    /// The first check that rules out a requested send before delivery starts, named for the log.
+    static func blockReason(
+        cleanupFailed: Bool,
+        hasContent: Bool,
+        hasStartingField: Bool,
+        targetMatchesStartingField: Bool,
+        startingFieldReady: Bool,
+        isBlockedApp: Bool
+    ) -> String? {
+        if cleanupFailed { return "cleanup_failed" }
+        if !hasContent { return "no_text" }
+        if !hasStartingField { return "app_reports_no_text_field" }
+        if !targetMatchesStartingField { return "different_app" }
+        if !startingFieldReady { return "field_not_focused" }
+        return isBlockedApp ? "app_not_allowed" : nil
+    }
 }

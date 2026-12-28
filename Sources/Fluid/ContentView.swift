@@ -3526,12 +3526,16 @@ struct ContentView: View {
             let sendFocus = stopSnapshot == nil ? self.recordingFocusTarget : stopSnapshot?.focusTarget
             let targetMatchesRecordingFocus = typingTarget.pid != nil
                 && typingTarget.pid == sendFocus?.pid
-            let spokenSendAllowed = spokenSendRequested
-                && aiFallbackReason == nil
-                && (sendsExistingDraft || !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                && targetMatchesRecordingFocus
-                && (typingTarget.shouldRestoreOriginalFocus || sendFocus.map { TypingService.isExactFocusTargetActive($0) } == true)
-                && !self.isSpokenSendBlockedApp(appInfo)
+            let sendBlockReason = spokenSendRequested ? DictationAutoSendPolicy.blockReason(
+                cleanupFailed: aiFallbackReason != nil,
+                hasContent: sendsExistingDraft || !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                hasStartingField: sendFocus != nil,
+                targetMatchesStartingField: targetMatchesRecordingFocus,
+                startingFieldReady: typingTarget.shouldRestoreOriginalFocus || sendFocus.map { TypingService.isExactFocusTargetActive($0) } == true,
+                isBlockedApp: self.isSpokenSendBlockedApp(appInfo)
+            ) : nil
+            if let sendBlockReason { TypingService.logSendBlocked(sendBlockReason) }
+            let spokenSendAllowed = spokenSendRequested && sendBlockReason == nil
             let sendDestinationChosenAt = stopSnapshot?.destinationChosenAt(
                 recordingStartedAt: focusCapturedAt,
                 stopRequestedAt: toggleStopRequestedAt ?? pipelineStartedAt
