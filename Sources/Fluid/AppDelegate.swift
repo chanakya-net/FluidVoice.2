@@ -107,6 +107,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         }
         OnboardingAISetupController.live.resumePendingDownload()
         LocalAPIServer.shared.start()
+        MeetingLiveSocketServer.shared.start()
         if let tool = FluidServeSkillInstaller.bundledToolURL() {
             let home = FileManager.default.homeDirectoryForCurrentUser
             DispatchQueue.global(qos: .utility).async {
@@ -141,6 +142,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         if Self.restartPrepared { return .terminateNow }
         Task { @MainActor in
             await AppServices.shared.meetingNotes?.flushAndWait()
+            await MeetingExporter.shared.finishPending()
             await TranscriptionHistoryStore.shared.finishPendingWrites()
             if let error = TranscriptionHistoryStore.shared.persistenceError {
                 let alert = NSAlert()
@@ -180,6 +182,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDele
         }
         self.closeZeppelinForTermination()
         LocalAPIServer.shared.stop()
+        MeetingLiveSocketServer.shared.stop()
         // Clean up the update check timer
         self.updateCheckTimer?.invalidate()
         self.updateCheckTimer = nil

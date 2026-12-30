@@ -12,6 +12,62 @@ import XCTest
 // Existing recovery suite shares setup across crash and corruption scenarios.
 // swiftlint:disable:next type_body_length
 final class MeetingRecoveryTests: XCTestCase {
+    func testDisabledPrewarmLeavesHistoryUnloadedAndAllowsImmediateEnable() async throws {
+        let original = UserDefaults.standard.object(forKey: "FluidMeetEnabled")
+        defer { UserDefaults.standard.set(original, forKey: "FluidMeetEnabled") }
+        SettingsStore.shared.fluidMeetEnabled = false
+        let dir = self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = MeetingSessionStore(rootDirectory: dir)
+        let saved = self.makeSession(state: .completed, audioTracks: [self.makeMicrophoneTrack(chunks: [])])
+        try await store.create(saved)
+        let snapshot = MeetingHistorySnapshot { try await store.loadHistory() }
+        let capture = StubCaptureController()
+        let coordinator = MeetingSessionCoordinator(
+            store: store, capture: capture, processing: StubProcessingController(), audioArbiter: StubArbiter()
+        )
+        let prewarm = FluidPagePrewarmState()
+        prewarm.begin()
+        let page = MeetingTranscriptionView(
+            coordinator: coordinator,
+            asrService: ASRService(),
+            historySnapshot: snapshot,
+            onOpenVoiceEngine: {},
+            onOpenSettings: { _ in }
+        )
+        .appTheme(.adaptive(accent: FluidBrandColors.blue, colorScheme: .dark))
+        .environment(\.fluidPagePrewarmState, prewarm)
+        let host = NSHostingView(rootView: page)
+        let frame = NSRect(x: 0, y: 0, width: 1100, height: 768)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let container = NSView(frame: frame)
+        window.contentView = container
+        host.frame = frame
+        container.addSubview(host)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        host.removeFromSuperview()
+        try await Task.sleep(for: .milliseconds(50))
+        prewarm.end(presented: false)
+        XCTAssertFalse(snapshot.hasLoaded)
+        XCTAssertTrue(snapshot.sessions.isEmpty)
+
+        // Keep presentation-only model downloads out of the test on reattachment.
+        SettingsStore.shared.fluidMeetEnabled = true
+        prewarm.begin()
+        defer { prewarm.end(presented: false) }
+        let loaded = self.expectation(description: "First enabled attachment reads saved meetings")
+        let observation = snapshot.$hasLoaded.first(where: { $0 }).sink { _ in loaded.fulfill() }
+        defer { observation.cancel() }
+        container.addSubview(host)
+        host.layoutSubtreeIfNeeded()
+        await self.fulfillment(of: [loaded], timeout: 3)
+        XCTAssertEqual(snapshot.sessions.map(\.id), [saved.id])
+        XCTAssertEqual(capture.startCount, 0)
+    }
+
     func testDisabledFluidMeetRejectsRecordingBeforeTouchingCaptureOrStorage() async throws {
         let settings = SettingsStore.shared
         let original = UserDefaults.standard.object(forKey: "FluidMeetEnabled")
@@ -3994,8 +4050,9 @@ final class MeetingRecoveryTests: XCTestCase {
         let (session, speakerA, speakerB, segmentID) = self.makeCorrectionSession(state: .completed)
         try await store.create(session)
 
+        let hook = RecordingMeetingHook()
         let coordinator = MeetingSessionCoordinator(
-            store: store, capture: StubCaptureController(), processing: StubProcessingController(), audioArbiter: StubArbiter()
+            store: store, capture: StubCaptureController(), processing: StubProcessingController(), audioArbiter: StubArbiter(), hooks: [hook]
         )
 
         _ = try await coordinator.renameSpeaker(sessionID: session.id, speakerID: speakerA, to: "Renamed A")
@@ -4010,6 +4067,10 @@ final class MeetingRecoveryTests: XCTestCase {
         reloaded = try await store.load(id: session.id)
         XCTAssertEqual(reloaded?.speakers.first(where: { $0.id == speakerB })?.mergedIntoSpeakerID, speakerA)
         XCTAssertEqual(reloaded?.transcriptSegments.first(where: { $0.id == segmentID })?.speakerID, speakerA)
+
+        _ = try await coordinator.undoTranscriptCorrection(sessionID: session.id)
+        _ = try await coordinator.renameSession(sessionID: session.id, to: "Renamed meeting")
+        XCTAssertEqual(hook.edited, Array(repeating: session.id, count: 5), "Every saved change reaches exports")
 
         // A history-scoped correction never adopts the session into a coordinator slot.
         XCTAssertNil(coordinator.activeSession)
@@ -5173,11 +5234,11 @@ final class MeetingRecoveryTests: XCTestCase {
             let result = try await coordinator.retryProcessing()
             XCTAssertEqual(result.state, .completed)
 
-            // process()'s success path enqueues sweepExpiredAudio as a detached Task; poll for it.
+            // The sweep saves the deletion date before it removes the files. Wait for both steps.
             var reloaded: MeetingSession?
             for _ in 0..<80 {
                 reloaded = try await store.load(id: session.id)
-                if reloaded?.retention.audioDeletedAt != nil { break }
+                if reloaded?.retention.audioDeletedAt != nil, !FileManager.default.fileExists(atPath: tracksURL.path) { break }
                 try await Task.sleep(nanoseconds: 5_000_000)
             }
             XCTAssertNotNil(reloaded?.retention.audioDeletedAt)
@@ -6042,7 +6103,14 @@ final class MeetingRecoveryTests: XCTestCase {
         let capture = StubCaptureController()
         let microphone = self.makeMicrophoneTrack(chunks: [self.makeFinalizedChunk()])
         capture.startResult = MeetingCaptureStartResult(tracks: [microphone], firstPresentationTime: nil)
-        let coordinator = MeetingSessionCoordinator(store: store, capture: capture, processing: StubProcessingController(), audioArbiter: StubArbiter())
+        let hook = RecordingMeetingHook()
+        let coordinator = MeetingSessionCoordinator(
+            store: store,
+            capture: capture,
+            processing: StubProcessingController(),
+            audioArbiter: StubArbiter(),
+            hooks: [hook]
+        )
         let started = try await coordinator.startRecording(configuration: self.makeConfiguration())
         let updated = try await coordinator.updateNotes(sessionID: started.id, to: "## Agenda\n- budget\n\n")
         XCTAssertEqual(updated.notes, "## Agenda\n- budget")
@@ -6053,6 +6121,10 @@ final class MeetingRecoveryTests: XCTestCase {
         XCTAssertEqual(completed.notes, "## Agenda\n- budget")
         let reloaded = try await store.load(id: started.id)
         XCTAssertEqual(reloaded?.notes, "## Agenda\n- budget")
+        XCTAssertEqual(hook.finished, [started.id])
+        XCTAssertEqual(hook.edited, [], "Notes typed while recording belong to the finished meeting")
+        _ = try await coordinator.updateNotes(sessionID: started.id, to: "Follow up")
+        XCTAssertEqual(hook.edited, [started.id])
     }
 
     func testNotesTypedWhileStartingOrStoppingAreNotOverwrittenBySnapshots() async throws {
